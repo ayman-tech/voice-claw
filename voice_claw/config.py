@@ -38,9 +38,7 @@ class AppConfig:
     wake_word_enabled: bool = True
     wake_word_model_path: str = "models/wake/hey_donna.onnx"
     wake_word_sensitivity: float = 0.5
-    piper_executable: str = ""
-    piper_model_path: str = ""
-    piper_config_path: str = ""
+    followup_seconds: float = 6.0
 
 
 ENV_CONFIG_MAP = {
@@ -59,9 +57,7 @@ ENV_CONFIG_MAP = {
     "VOICECLAW_WAKE_WORD": "wake_word_enabled",
     "VOICECLAW_WAKE_MODEL": "wake_word_model_path",
     "VOICECLAW_WAKE_SENSITIVITY": "wake_word_sensitivity",
-    "PIPER_EXECUTABLE": "piper_executable",
-    "PIPER_MODEL_PATH": "piper_model_path",
-    "PIPER_CONFIG_PATH": "piper_config_path",
+    "VOICECLAW_FOLLOWUP_SECONDS": "followup_seconds",
 }
 
 

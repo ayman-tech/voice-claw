@@ -278,14 +278,15 @@ class OpenClawClient:
 
     async def close(self) -> None:
         self._fail_pending("Gateway connection closed")
+        socket = self._ws
         if self._reader_task:
             self._reader_task.cancel()
             try:
                 await self._reader_task
             except asyncio.CancelledError:
                 pass
-        if self._ws:
-            await self._ws.close()
+        if socket:
+            await socket.close()
         self._ws = None
         self._emit_status("Disconnected")
 
@@ -338,6 +339,7 @@ class OpenClawClient:
         assert self._ws is not None
         ended_runs: set[str] = set()
         disconnect_reason = "Connection closed"
+        cancelled = False
         try:
             async for raw in self._ws:
                 try:
@@ -359,15 +361,19 @@ class OpenClawClient:
                     continue
 
                 self._handle_event(message, ended_runs)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         except Exception as exc:
             disconnect_reason = str(exc)
             LOGGER.warning("Gateway reader exited with error: %s", exc)
         finally:
             self._ws = None
             self._fail_pending(f"Gateway disconnected: {disconnect_reason}")
-            LOGGER.warning("Gateway disconnected: %s", disconnect_reason)
-            if self.on_disconnect:
-                self.on_disconnect(disconnect_reason)
+            if not cancelled:
+                LOGGER.warning("Gateway disconnected: %s", disconnect_reason)
+                if self.on_disconnect:
+                    self.on_disconnect(disconnect_reason)
 
     def _handle_event(self, message: JsonObject, ended_runs: set[str]) -> None:
         frame = parse_chat_event(message)

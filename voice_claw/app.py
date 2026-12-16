@@ -10,12 +10,15 @@ import sys
 import threading
 import time
 
-from .config import AppConfig, load_config, load_dotenv
+from .config import load_config, load_dotenv
 from .app_logging import setup_logging
-from .openclaw_client import ChatFrame, OpenClawClient, extract_text
+from .openclaw_client import ENGLISH_ONLY_PREFIX, ChatFrame, OpenClawClient, extract_text
 from .assistant_text import AssistantTextTracker
-from .voice import STTService, TTSService
+from .voice import STTService
 from .cues import CuePlayer
+from .kokoro_tts import KokoroTTS
+from .activity_overlay import ActivityOverlay
+from .voice_assets import DOWNLOAD_BYTES, bundled_jessica_path, download_jessica, jessica_installed, jessica_path
 
 
 LOGGER = logging.getLogger(__name__)
@@ -52,11 +55,6 @@ QLabel#title {
     font-size: 28px;
     font-weight: 700;
     letter-spacing: 1px;
-}
-QLabel#subtitle {
-    color: #8080cc;
-    font-size: 15px;
-    letter-spacing: 2px;
 }
 QLabel#status_label {
     color: #9090b8;
@@ -97,6 +95,13 @@ QLabel#bubble_assistant {
     padding: 8px 12px;
     font-size: 14px;
 }
+QLabel#chat_activity {
+    background-color: transparent;
+    color: #a3a6bc;
+    font-style: italic;
+    font-size: 13px;
+    padding: 6px 12px;
+}
 QScrollBar:vertical {
     background: #0a0a14;
     width: 5px;
@@ -112,16 +117,15 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 
 
 def run() -> int:
-    from PySide6.QtCore import QObject, QPointF, QRectF, QTimer, Qt, Signal
-    from PySide6.QtGui import (
-        QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient,
-    )
+    from PySide6.QtCore import QObject, QTimer, Qt, Signal
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import (
         QApplication,
         QHBoxLayout,
         QLabel,
         QMainWindow,
         QMessageBox,
+        QProgressBar,
         QPushButton,
         QScrollArea,
         QSizePolicy,
@@ -139,207 +143,18 @@ def run() -> int:
         sent = Signal(object)
         aborted = Signal(object)
         delta = Signal(object)
-        status = Signal(str)
         error = Signal(str)
         user_text = Signal(str)
         stt_ready = Signal()
         stt_wake = Signal()
         stt_done = Signal()
+        stt_followup_end = Signal()
         tts_audio_done = Signal()
         run_ended = Signal()
         hotkey_ptt = Signal()
         gateway_disconnected = Signal(str)
-
-    # ------------------------------------------------------------------ orb --
-
-    class OrbWidget(QWidget):
-        """Animated orb that replaces the Push-To-Talk button.
-
-        States
-        ------
-        disconnected  gray   – static
-        ready         blue   – slow breathe
-        listening     green  – expanding rings
-        thinking      amber  – rotating arc
-        speaking      purple – fast breathe
-        """
-
-        clicked = Signal()
-
-        _PALETTE: dict[str, tuple[int, int, int]] = {
-            "disconnected": (65, 65, 80),
-            "ready":        (50, 130, 255),
-            "listening":    (40, 210, 115),
-            "thinking":     (240, 155, 30),
-            "speaking":     (155, 55, 255),
-        }
-
-        def __init__(self, parent: QWidget | None = None) -> None:
-            super().__init__(parent)
-            self.setFixedSize(260, 260)
-            self._state = "disconnected"
-            self._breath = 0.0
-            self._breath_dir = 1
-            self._ring_phase = 0.0
-            self._rotation = 0.0
-            self._timer = QTimer(self)
-            self._timer.setInterval(16)   # ~60 fps
-            self._timer.timeout.connect(self._tick)
-            self._timer.start()
-            self.setCursor(Qt.CursorShape.PointingHandCursor)
-            _assets = Path(__file__).parent.parent / "assets"
-            _avatar_path = next(
-                (p for p in (_assets / "avatar.png", _assets / "avatar.jpg", _assets / "avatar.jpeg") if p.exists()),
-                None,
-            )
-            _dpr = QApplication.primaryScreen().devicePixelRatio()
-            _img_d = int((70 - 6) * 2 * _dpr)  # physical pixels = logical 128px × dpr
-            _raw = QPixmap(str(_avatar_path)) if _avatar_path else None
-            if _raw and not _raw.isNull():
-                _scaled = _raw.scaled(
-                    _img_d, _img_d,
-                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-                _scaled.setDevicePixelRatio(_dpr)
-                self._avatar: QPixmap | None = _scaled
-            else:
-                self._avatar = None
-
-        @property
-        def state(self) -> str:
-            return self._state
-
-        def set_state(self, state: str) -> None:
-            if self._state == state:
-                return
-            self._state = state
-            # Full 60 fps only while rings/arcs animate; idle states look the same at 30 fps.
-            self._timer.setInterval(16 if state in ("listening", "thinking", "speaking") else 33)
-            if state == "listening":
-                self._ring_phase = 0.0
-
-        def _tick(self) -> None:
-            speed = {"ready": 0.007, "speaking": 0.028}.get(self._state, 0.013)
-            self._breath += speed * self._breath_dir
-            if self._breath >= 1.0:
-                self._breath_dir = -1
-            elif self._breath <= 0.0:
-                self._breath_dir = 1
-
-            if self._state in ("listening", "speaking"):
-                self._ring_phase = (self._ring_phase + 0.011) % 1.0
-            if self._state == "thinking":
-                self._rotation = (self._rotation + 4.5) % 360.0
-
-            self.update()
-
-        def paintEvent(self, _event: object) -> None:
-            painter = QPainter(self)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-            cx = self.width() / 2.0
-            cy = self.height() / 2.0
-            radius = 70.0  # fixed orb size; widget is larger to give rings room
-
-            r, g, b = self._PALETTE.get(self._state, (65, 65, 80))
-
-            # Converging rings (listening) — start far out, shrink inward toward orb
-            if self._state == "listening":
-                outer_gap = 55.0
-                for i in range(2):
-                    phase = (self._ring_phase + i * 0.5) % 1.0
-                    ring_r = radius + outer_gap * (1.0 - phase)
-                    fade = 1.0 - max(0.0, (phase - 0.65) / 0.35)
-                    alpha = int(fade * 95)
-                    if alpha > 0:
-                        painter.setPen(QPen(QColor(r, g, b, alpha), 1.5))
-                        painter.setBrush(Qt.BrushStyle.NoBrush)
-                        painter.drawEllipse(QPointF(cx, cy), ring_r, ring_r)
-
-            # Pulse rings (speaking) — expand outward, 3 rings, sqrt fade stays bright longer
-            if self._state == "speaking":
-                for i in range(3):
-                    phase = (self._ring_phase + i / 3.0) % 1.0
-                    ring_r = radius + 55.0 * phase
-                    alpha = int((1.0 - phase) ** 0.5 * 190)
-                    if alpha > 0:
-                        painter.setPen(QPen(QColor(r, g, b, alpha), 2.5))
-                        painter.setBrush(Qt.BrushStyle.NoBrush)
-                        painter.drawEllipse(QPointF(cx, cy), ring_r, ring_r)
-
-            # Dual counter-rotating arcs (thinking)
-            if self._state == "thinking":
-                outer = radius + 13
-                inner = radius + 6
-                # Outer arc — clockwise
-                painter.save()
-                painter.translate(cx, cy)
-                painter.rotate(self._rotation)
-                pen = QPen(QColor(r, g, b, 190), 2.5)
-                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                painter.setPen(pen)
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawArc(QRectF(-outer, -outer, outer * 2, outer * 2), 0, 200 * 16)
-                painter.restore()
-                # Inner arc — counter-clockwise, offset start angle, slower
-                painter.save()
-                painter.translate(cx, cy)
-                painter.rotate(-self._rotation * 0.7)
-                pen2 = QPen(QColor(r, g, b, 115), 2.0)
-                pen2.setCapStyle(Qt.PenCapStyle.RoundCap)
-                painter.setPen(pen2)
-                painter.drawArc(QRectF(-inner, -inner, inner * 2, inner * 2), 90 * 16, 160 * 16)
-                painter.restore()
-
-            # Breathing scale (idle = no pulse)
-            scale = 1.0 if self._state == "disconnected" else 0.93 + 0.07 * self._breath
-            ar = radius * scale
-
-            # Outer soft glow
-            glow = QRadialGradient(QPointF(cx, cy), ar * 1.65)
-            glow.setColorAt(0.35, QColor(r, g, b, 35))
-            glow.setColorAt(1.0, QColor(r, g, b, 0))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(glow))
-            painter.drawEllipse(QPointF(cx, cy), ar * 1.65, ar * 1.65)
-
-            if self._avatar:
-                # Clip to circle and draw avatar with inner padding
-                # img_r uses fixed radius so the image doesn't move during breathing
-                padding = 6.0
-                img_r = radius - padding
-                clip_path = QPainterPath()
-                clip_path.addEllipse(QPointF(cx, cy), img_r, img_r)
-                painter.save()
-                painter.setClipPath(clip_path)
-                painter.drawPixmap(int(cx - img_r), int(cy - img_r), self._avatar)
-                painter.restore()
-                # State-colored ring border
-                painter.setPen(QPen(QColor(r, g, b, 220), 3.0))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawEllipse(QPointF(cx, cy), ar, ar)
-            else:
-                # Fallback: original solid gradient orb
-                body = QRadialGradient(QPointF(cx - ar * 0.24, cy - ar * 0.28), ar * 1.25)
-                body.setColorAt(0.0, QColor(min(255, r + 95), min(255, g + 95), min(255, b + 95)))
-                body.setColorAt(0.55, QColor(r, g, b))
-                body.setColorAt(1.0, QColor(max(0, r - 50), max(0, g - 50), max(0, b - 50)))
-                painter.setBrush(QBrush(body))
-                painter.drawEllipse(QPointF(cx, cy), ar, ar)
-
-            # Specular highlight
-            spec = QRadialGradient(QPointF(cx - ar * 0.27, cy - ar * 0.30), ar * 0.52)
-            spec.setColorAt(0.0, QColor(255, 255, 255, 72))
-            spec.setColorAt(1.0, QColor(255, 255, 255, 0))
-            painter.setBrush(QBrush(spec))
-            painter.drawEllipse(QPointF(cx, cy), ar, ar)
-
-            painter.end()
-
-        def mousePressEvent(self, event: object) -> None:
-            if event.button() == Qt.MouseButton.LeftButton:
-                self.clicked.emit()
+        voice_progress = Signal(int)
+        voice_downloaded = Signal(str)
 
     # --------------------------------------------------------------- chat ----
 
@@ -362,10 +177,17 @@ def run() -> int:
 
             self._assistant_label: QLabel | None = None
             self._assistant_text: str = ""
+            self._activity_row: QWidget | None = None
+            self._activity_label: QLabel | None = None
+            self._follow_latest = True
+            bar = self.verticalScrollBar()
+            bar.valueChanged.connect(self._update_follow_latest)
+            bar.rangeChanged.connect(self._follow_scroll_range)
 
         def _make_label(self, object_name: str, text: str = "") -> QLabel:
             label = QLabel(text)
             label.setObjectName(object_name)
+            label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)
             label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -385,42 +207,65 @@ def run() -> int:
             return row
 
         def add_user(self, text: str) -> None:
-            self._clear()
             self._assistant_label = None
             self._assistant_text = ""
-            label = self._make_label("bubble_user", text)
-            self._vbox.addWidget(self._make_row(label, "user"))
-            self._scroll_bottom()
+            self.set_activity(None)
+            self._add_message("user", text)
+            self.scroll_to_latest()
 
         def start_assistant(self) -> None:
-            label = self._make_label("bubble_assistant")
-            self._vbox.addWidget(self._make_row(label, "assistant"))
-            self._assistant_label = label
+            self._assistant_label = self._add_message("assistant", "")
             self._assistant_text = ""
-            self._scroll_bottom()
 
         def append_assistant(self, text: str) -> None:
             if self._assistant_label is None:
                 self.start_assistant()
             self._assistant_text += text
             self._assistant_label.setText(self._assistant_text)
-            self._scroll_bottom()
 
-        def _push(self, role: str, text: str) -> None:
+        def _add_message(self, role: str, text: str) -> QLabel:
             label = self._make_label(f"bubble_{role}", text)
-            self._vbox.addWidget(self._make_row(label, role))
-            self._scroll_bottom()
+            row = self._make_row(label, role)
+            index = self._vbox.count() - int(self._activity_row is not None)
+            self._vbox.insertWidget(index, row)
+            return label
 
-        def _clear(self) -> None:
-            while self._vbox.count() > 1:
+        def replace_history(self, messages: list[tuple[str, str]]) -> None:
+            self._assistant_label = None
+            self._assistant_text = ""
+            while self._vbox.count() > 1 + int(self._activity_row is not None):
                 item = self._vbox.takeAt(1)
-                if item.widget():
-                    item.widget().deleteLater()
+                item.widget().hide()
+                item.widget().deleteLater()
+            for role, text in messages:
+                self._add_message(role, text)
+            self.scroll_to_latest()
 
-        def _scroll_bottom(self) -> None:
-            QTimer.singleShot(0, lambda: self.verticalScrollBar().setValue(
-                self.verticalScrollBar().maximum()
-            ))
+        def set_activity(self, text: str | None) -> None:
+            if text:
+                if self._activity_label is None:
+                    self._activity_label = self._make_label("chat_activity")
+                    self._activity_row = self._make_row(self._activity_label, "assistant")
+                    self._vbox.addWidget(self._activity_row)
+                self._activity_label.setText(text)
+            elif self._activity_row is not None:
+                self._vbox.removeWidget(self._activity_row)
+                self._activity_row.hide()
+                self._activity_row.deleteLater()
+                self._activity_row = self._activity_label = None
+
+        def scroll_to_latest(self) -> None:
+            bar = self.verticalScrollBar()
+            self._follow_latest = True
+            bar.setValue(bar.maximum())
+
+        def _update_follow_latest(self, value: int) -> None:
+            self._follow_latest = self.verticalScrollBar().maximum() - value <= 24
+
+        def _follow_scroll_range(self, _minimum: int, maximum: int) -> None:
+            # Qt can recalculate the range more than once as wrapped text is laid out.
+            if self._follow_latest and not self.verticalScrollBar().isSliderDown():
+                self.verticalScrollBar().setValue(maximum)
 
     # ------------------------------------------------------------- window ----
 
@@ -431,7 +276,13 @@ def run() -> int:
             self.runner = AsyncRunner()
             self.bridge = UiBridge()
             self.client: OpenClawClient | None = None
-            self.tts = TTSService(self.config, self.show_error, on_audio_done=self.bridge.tts_audio_done.emit)
+            self._voice_cancel = None
+            self._repair_jessica = False
+            self.tts = KokoroTTS(
+                jessica_path(), self._jessica_failed, self.bridge.tts_audio_done.emit,
+                self._jessica_ready, self,
+            )
+            self.activity_overlay = ActivityOverlay()
             self.stt = STTService(self.config, self.show_error)
             self.cues = CuePlayer(self)
             self._cue_generation = 0
@@ -439,21 +290,32 @@ def run() -> int:
             self.text_tracker = AssistantTextTracker()
             self._turn_sent_at = 0.0
             self._turn_first_text_at = 0.0
-            self._history_message_count = 0
+            self._history_future: Future | None = None
+            self._turn_state = "disconnected"
+            self._discard_reply = False
+            self._fallback_future = None
             self.tts_flush_timer = QTimer(self)
             self.tts_flush_timer.setSingleShot(True)
             self.tts_flush_timer.setInterval(600)
             self.tts_flush_timer.timeout.connect(self.flush_tts_tail)
+            self._run_done = False
+            # Lets speaker audio and room reverb decay before the mic reopens for a follow-up.
+            self._followup_timer = QTimer(self)
+            self._followup_timer.setSingleShot(True)
+            self._followup_timer.setInterval(500)
+            self._followup_timer.timeout.connect(self._begin_followup)
             self.response_timeout_timer = QTimer(self)
             self.response_timeout_timer.setSingleShot(True)
             self.response_timeout_timer.setInterval(60_000*3) # 3min timeout
             self.response_timeout_timer.timeout.connect(self._on_response_timeout)
             self.setWindowTitle("Donna")
-            self.resize(400, 600)
+            self.resize(520, 600)
+            self.setMinimumSize(380, 320)
             self._build_ui()
             self._connect_bridge()
             self._sync_fields_from_config()
             self._register_hotkey()
+            QTimer.singleShot(0, self._prepare_jessica)
 
         def _connect_bridge(self) -> None:
             self.bridge.connected.connect(self._after_connect)
@@ -461,17 +323,19 @@ def run() -> int:
             self.bridge.sent.connect(self._after_send)
             self.bridge.aborted.connect(self._after_abort)
             self.bridge.delta.connect(self.handle_delta)
-            self.bridge.status.connect(self.set_status)
             self.bridge.error.connect(self.show_error)
             self.bridge.user_text.connect(self.send_user_text)
             self.bridge.stt_ready.connect(self._on_stt_ready)
             self.bridge.stt_wake.connect(self._on_stt_ready)
             self.bridge.stt_done.connect(self._on_stt_done)
+            self.bridge.stt_followup_end.connect(self._on_followup_end)
             self.bridge.tts_audio_done.connect(self._on_tts_audio_done)
             self.bridge.run_ended.connect(self._on_run_ended)
             self.bridge.fallback_history.connect(self._after_fallback_history)
             self.bridge.hotkey_ptt.connect(self._on_hotkey_ptt)
             self.bridge.gateway_disconnected.connect(self._on_gateway_disconnected)
+            self.bridge.voice_progress.connect(self._show_voice_progress)
+            self.bridge.voice_downloaded.connect(self._voice_download_finished)
 
         def _build_ui(self) -> None:
             root = QWidget()
@@ -496,71 +360,108 @@ def run() -> int:
             top_bar.addWidget(self.connect_button, alignment=Qt.AlignmentFlag.AlignRight)
             layout.addLayout(top_bar)
 
+            voice_row = QHBoxLayout()
+            self.voice_retry_button = QPushButton("Retry voice setup")
+            self.voice_retry_button.hide()
+            self.voice_retry_button.clicked.connect(self._prepare_jessica)
+            voice_row.addWidget(self.voice_retry_button)
+            self.voice_cancel_button = QPushButton("Cancel")
+            self.voice_cancel_button.setVisible(False)
+            self.voice_cancel_button.clicked.connect(self._cancel_voice_download)
+            voice_row.addWidget(self.voice_cancel_button)
+            layout.addLayout(voice_row)
+            self.voice_progress = QProgressBar()
+            self.voice_progress.setRange(0, 100)
+            self.voice_progress.setVisible(False)
+            layout.addWidget(self.voice_progress)
+            self.voice_status = QLabel()
+            self.voice_status.setWordWrap(True)
+            self.voice_status.setVisible(False)
+            layout.addWidget(self.voice_status)
+
             layout.addSpacing(6)
-
-            # Orb centred horizontally
-            orb_row = QHBoxLayout()
-            orb_row.setContentsMargins(0, 0, 0, 0)
-            self.orb = OrbWidget()
-            orb_row.addStretch()
-            orb_row.addWidget(self.orb)
-            orb_row.addStretch()
-            layout.addLayout(orb_row)
-
-            self.status = QLabel("Disconnected")
-            self.status.setObjectName("status_label")
-            self.status.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
-            layout.addWidget(self.status, alignment=Qt.AlignmentFlag.AlignHCenter)
-
-            layout.addSpacing(4)
 
             self.chat = ChatWidget()
             layout.addWidget(self.chat, stretch=1)
 
+            footer = QHBoxLayout()
+            self.status = QLabel("Disconnected")
+            self.status.setObjectName("status_label")
+            self.status.setWordWrap(True)
+            footer.addWidget(self.status, stretch=1)
+
+            self.speak_button = QPushButton("Speak")
+            self.speak_button.setEnabled(False)
+            self.speak_button.clicked.connect(self._on_speak_clicked)
+            footer.addWidget(self.speak_button)
+            layout.addLayout(footer)
+
             self.summary = ""
-
             self.connect_button.clicked.connect(self._on_connect_button)
-            self.orb.clicked.connect(self._on_orb_clicked)
-
             self.setCentralWidget(root)
 
-        def _on_orb_clicked(self) -> None:
-            state = self.orb.state
-            if state == "ready":
+        def _set_turn_state(self, state: str) -> None:
+            self._turn_state = state
+            self.activity_overlay.set_state(state)
+            self.chat.set_activity({"listening": "Listening…", "thinking": "Thinking…"}.get(state))
+            self.speak_button.setText("Stop" if state in ("thinking", "speaking", "stopping") else "Speak")
+            self.speak_button.setEnabled(state in ("ready", "thinking", "speaking"))
+
+        def _on_speak_clicked(self) -> None:
+            if self._turn_state == "ready":
                 self.start_transcription()
-            elif state in ("speaking", "thinking"):
+            elif self._turn_state in ("thinking", "speaking"):
                 self.stop_current()
-            # listening: ignore (STT is running in background)
 
         def _ready_text(self) -> str:
             if self.stt.wake_enabled:
-                return "Ready — say 'Hey Donna' or tap the orb"
-            return "Ready — tap the orb to speak"
+                return "Ready — say 'Hey Donna' or click Speak"
+            return "Ready — click Speak"
 
         def _set_ready(self) -> None:
             self._stop_cues()
-            self.orb.set_state("ready")
+            self._set_turn_state("ready")
             self.set_status(self._ready_text())
             self.stt.resume()
 
         def _on_stt_done(self) -> None:
             # STT turn produced no text (noise, or wake word with no speech) — back to ready.
-            if self.orb.state in ("listening", "thinking"):
+            if self._turn_state in ("listening", "thinking"):
                 self.stt.pause()
                 self._play_cue("retry", self._set_ready)
 
         def _on_tts_audio_done(self) -> None:
-            # Audio finished playing — return orb to ready if still showing speaking.
-            if self.orb.state == "speaking":
+            # "Stream stop" also fires between chunks of one reply, so re-check once audio settles.
+            QTimer.singleShot(300, self._maybe_finish_speaking)
+
+        def _maybe_finish_speaking(self) -> None:
+            if self._turn_state != "speaking" or self._followup_timer.isActive():
+                return
+            if not self._run_done or self.tts.is_busy() or self.tts_flush_timer.isActive():
+                return
+            if self.config.followup_seconds > 0 and self.stt.wake_enabled and self.client and self.client.connected:
+                self._followup_timer.start()
+            else:
                 self._set_ready()
 
+        def _begin_followup(self) -> None:
+            if self._turn_state != "speaking" or not self.client or not self.client.connected:
+                return
+            LOGGER.info("Opening follow-up window: %.1fs", self.config.followup_seconds)
+            self._set_turn_state("listening")
+            self.set_status("")
+            self.stt.trigger_manual(followup_timeout=self.config.followup_seconds)
+
+        def _on_followup_end(self) -> None:
+            if self._turn_state == "listening":
+                self._set_ready()  # silent: no "say that again" cue
+
         def _sync_fields_from_config(self) -> None:
-            tts_state = "configured" if self.config.piper_model_path else "missing Piper voice"
             token_state = "token set" if self.config.auth_token else "token missing"
             self.summary = (
                 f"{self.config.gateway_url} | session {self.config.session_key} | "
                 f"STT {self.config.stt_model}/{self.config.stt_device} | "
-                f"TTS {tts_state} | {token_state}"
+                f"TTS Jessica | {token_state}"
             )
             self._title_label.setToolTip(self.summary)
 
@@ -571,7 +472,6 @@ def run() -> int:
         def save_settings(self) -> None:
             old = self.config
             self._sync_config_from_fields()
-            self.tts = TTSService(self.config, self.show_error, on_audio_done=self.bridge.tts_audio_done.emit)
             stt_fields = (
                 "stt_model", "stt_device", "stt_compute_type", "stt_silence_duration",
                 "stt_initial_prompt", "wake_word_enabled", "wake_word_model_path",
@@ -583,6 +483,83 @@ def run() -> int:
                 self.stt = STTService(self.config, self.show_error)
             self.set_status("Settings loaded")
 
+        def _voice_message(self, message):
+            self.voice_status.setText(message)
+            self.voice_status.setVisible(bool(message))
+
+        def _prepare_jessica(self):
+            self.voice_retry_button.hide()
+            if self._voice_cancel is not None:
+                return
+            if self.client is None:
+                self.connect_button.setEnabled(False)
+            cache = jessica_path()
+            bundled = bundled_jessica_path()
+            repair = self._repair_jessica
+            if not repair:
+                for path in (cache, bundled):
+                    if path is not None and jessica_installed(path):
+                        self._start_jessica(path)
+                        return
+            cancel = threading.Event()
+            self._voice_cancel = cancel
+            self.voice_progress.setValue(0)
+            self.voice_progress.show()
+            self.voice_cancel_button.show()
+            self._voice_message("Downloading Jessica (136 MiB)…")
+            bridge = self.bridge
+
+            def download():
+                error = ""
+                try:
+                    download_jessica(cache, cancel, bridge.voice_progress.emit, repair=repair)
+                except Exception as exc:
+                    LOGGER.exception("Jessica download failed")
+                    error = str(exc)
+                if not getattr(self, "_closing", False):
+                    bridge.voice_downloaded.emit(error)
+
+            threading.Thread(target=download, name="jessica-download", daemon=True).start()
+
+        def _show_voice_progress(self, received):
+            self.voice_progress.setValue(received * 100 // DOWNLOAD_BYTES)
+
+        def _cancel_voice_download(self):
+            if self._voice_cancel is not None:
+                self._voice_cancel.set()
+                self.voice_cancel_button.setEnabled(False)
+                self._voice_message("Canceling Jessica download…")
+
+        def _voice_download_finished(self, error):
+            canceled = self._voice_cancel.is_set()
+            self._voice_cancel = None
+            self.voice_progress.hide()
+            self.voice_cancel_button.hide()
+            self.voice_cancel_button.setEnabled(True)
+            if canceled or error:
+                self._voice_message("Download canceled." if canceled else f"Jessica download failed. {error}")
+                self.voice_retry_button.show()
+                return
+            self._repair_jessica = False
+            self._start_jessica(jessica_path())
+
+        def _start_jessica(self, path):
+            self._voice_message("Loading Jessica…")
+            self.tts.path = path
+            self.tts.warmup()
+
+        def _jessica_ready(self):
+            if self.client is None:
+                self.connect_button.setEnabled(True)
+            self._voice_message("")
+            self.voice_retry_button.hide()
+
+        def _jessica_failed(self, error):
+            self._repair_jessica = self.tts.needs_repair
+            self._voice_message(error)
+            self.voice_retry_button.show()
+            self._on_tts_audio_done()
+
         def _on_connect_button(self) -> None:
             if self.client is None:
                 self.connect_gateway()
@@ -590,14 +567,16 @@ def run() -> int:
                 self.disconnect_gateway()
 
         def connect_gateway(self) -> None:
+            old_session = (self.config.gateway_url, self.config.session_key)
             self.save_settings()
+            if old_session != (self.config.gateway_url, self.config.session_key):
+                self.chat.replace_history([])
             self.connect_button.setEnabled(False)
             self.set_status("Connecting...")
             self._close_client()
             self.client = OpenClawClient(
                 self.config,
                 on_chat=self.bridge.delta.emit,
-                on_status=self.bridge.status.emit,
                 on_run_ended=self.bridge.run_ended.emit,
                 on_disconnect=self.bridge.gateway_disconnected.emit,
             )
@@ -609,31 +588,35 @@ def run() -> int:
                 future.result()
             except Exception as exc:
                 LOGGER.exception("Gateway connection failed")
-                self.connect_button.setText("Connect")
-                self.connect_button.setEnabled(True)
-                self.orb.set_state("disconnected")
+                self._reset_to_disconnected()
                 self.show_error(f"Gateway connection failed: {exc}")
                 return
             self.connect_button.setText("Disconnect")
             self.connect_button.setEnabled(True)
-            self.orb.set_state("ready")
-            self.set_status("Connected — tap the orb to speak")
-            self.tts.warmup()
+            self._set_turn_state("ready")
+            self.set_status(self._ready_text())
+            self.load_history()
             self.stt.start(
                 on_text=self.bridge.user_text.emit,
                 on_idle=self.bridge.stt_done.emit,
                 on_wake=self.bridge.stt_wake.emit,
+                on_followup_end=self.bridge.stt_followup_end.emit,
             )
             self.stt.prewarm()
             self.stt.resume()
 
         def disconnect_gateway(self) -> None:
+            previous_state = self._turn_state
             self._stop_cues()
+            self._cancel_reply()
             self.tts.stop()
             self.stt.pause()
             self.connect_button.setEnabled(False)
-            self.set_status("Disconnecting...")
-            if self.client:
+            self._set_turn_state("disconnected")
+            self.set_status("Disconnecting…")
+            if previous_state == "stopping":
+                return  # The abort already in flight will finish disconnecting the window.
+            if self.client and previous_state in ("thinking", "speaking"):
                 future = self.runner.submit(self.client.abort())
                 future.add_done_callback(self.bridge.aborted.emit)
             else:
@@ -643,9 +626,13 @@ def run() -> int:
             if not self.client:
                 return
             future = self.runner.submit(self.client.history())
+            self._history_future = future
             future.add_done_callback(self.bridge.history.emit)
 
         def _after_history(self, future: Future) -> None:
+            if future is not self._history_future:
+                return
+            self._history_future = None
             try:
                 response = future.result()
             except Exception as exc:
@@ -653,12 +640,30 @@ def run() -> int:
                 LOGGER.warning("Could not load history: %r", exc)
                 return
             payload = response.get("payload", {}) if isinstance(response, dict) else {}
-            messages = payload.get("messages", []) if isinstance(payload, dict) else []
-            self._history_message_count = len(messages)
-            LOGGER.info("History loaded: %s messages", len(messages))
+            messages = payload.get("messages") if isinstance(payload, dict) else None
+            if not isinstance(messages, list):
+                return
+            transcript = []
+            for message in messages:
+                if not isinstance(message, dict):
+                    continue
+                role = message.get("role")
+                if role not in ("user", "assistant", "model"):
+                    continue
+                text = extract_text(message.get("content") or message.get("text") or message.get("body"))
+                if role == "user":
+                    text = text.removeprefix(ENGLISH_ONLY_PREFIX)
+                if text.strip():
+                    transcript.append(("user" if role == "user" else "assistant", text))
+            self.chat.replace_history(transcript)
+            LOGGER.info("History loaded: %s visible messages", len(transcript))
 
         def _on_run_ended(self) -> None:
             self.response_timeout_timer.stop()
+            if self._discard_reply:
+                return
+            self._run_done = True
+            QTimer.singleShot(400, self._maybe_finish_speaking)
             if self._turn_sent_at:
                 LOGGER.info(
                     "Turn summary: reply_chars=%s skipped_replays=%s total=%.2fs",
@@ -675,19 +680,24 @@ def run() -> int:
             QTimer.singleShot(500, self._fetch_fallback_history)
 
         def _fetch_fallback_history(self) -> None:
-            if self.pending_assistant_text:
+            if self._discard_reply or self.pending_assistant_text:
                 return
             if not self.client:
                 return
             LOGGER.info("Fetching last 10 messages for fallback reply")
             future = self.runner.submit(self.client.history(limit=10))
+            self._fallback_future = future
             future.add_done_callback(self.bridge.fallback_history.emit)
 
         def _after_fallback_history(self, future: Future) -> None:
+            if self._discard_reply or future is not self._fallback_future or self.pending_assistant_text:
+                return
+            self._fallback_future = None
             try:
                 response = future.result()
             except Exception as exc:
                 LOGGER.warning("Fallback history fetch failed: %s", exc)
+                self._finish_empty_reply()
                 return
             payload = response.get("payload", {}) if isinstance(response, dict) else {}
             messages = payload.get("messages", []) if isinstance(payload, dict) else []
@@ -721,12 +731,20 @@ def run() -> int:
                 self.chat.append_assistant(body)
                 self.stt.pause()
                 self._stop_cues()
-                self.orb.set_state("speaking")
-                self.set_status("Speaking...")
+                self._set_turn_state("speaking")
+                self.set_status("")
                 self.tts.speak(body)
                 return
+            self._finish_empty_reply()
+
+        def _finish_empty_reply(self) -> None:
+            if self._run_done and self._turn_state == "thinking":
+                error = self.status.text()
+                self._set_ready()
+                self.set_status(error or "OpenClaw returned no reply.")
 
         def _stop_cues(self) -> None:
+            self._followup_timer.stop()  # every path that supersedes a turn also cancels a pending follow-up
             self._cue_generation += 1
             self.cues.stop()
 
@@ -749,12 +767,12 @@ def run() -> int:
                 return
             self.tts.stop()
             self.stt.pause()
-            self.orb.set_state("listening")
-            self.set_status("Acknowledging...")
+            self._set_turn_state("listening")
+            self.chat.scroll_to_latest()
+            self.set_status("")
             self._play_cue("listening", self._begin_listening)
 
         def _begin_listening(self) -> None:
-            self.set_status("Listening...")
             self.stt.trigger_manual()
 
         def send_user_text(self, text: str) -> None:
@@ -763,14 +781,18 @@ def run() -> int:
                 return
             self.stt.pause()
             self.tts.stop()  # a new turn supersedes anything still queued or playing from the last one
+            self._discard_reply = False
+            self._fallback_future = None
             self.pending_assistant_text = ""
+            self._run_done = False
+            self._history_future = None
             self.text_tracker.reset()
             self._turn_sent_at = time.monotonic()
             self._turn_first_text_at = 0.0
             self.chat.add_user(text)
             LOGGER.info("Sending transcribed user text: chars=%s", len(text))
-            self.orb.set_state("thinking")
-            self.set_status("Sending...")
+            self._set_turn_state("thinking")
+            self.set_status("")
             self._play_cue("thinking")
             self.response_timeout_timer.start()
             future = self.runner.submit(self.client.send_text(text))
@@ -781,14 +803,14 @@ def run() -> int:
                 future.result()
             except Exception as exc:
                 LOGGER.exception("Could not send message")
-                self.response_timeout_timer.stop()
+                self._cancel_reply()
                 self.show_error(f"Could not send message: {exc}")
+                if self.client and self.client.connected and self._turn_state == "thinking":
+                    self._set_ready()
                 return
-            self.orb.set_state("thinking")
-            self.set_status("Thinking...")
 
         def _on_response_timeout(self) -> None:
-            if self.orb.state != "thinking":
+            if self._turn_state != "thinking":
                 return
             if not self.client or not self.client.connected:
                 LOGGER.warning("Response timeout — connection is dead, resetting")
@@ -798,6 +820,8 @@ def run() -> int:
             self._fetch_fallback_history()
 
         def handle_delta(self, frame: ChatFrame) -> None:
+            if self._discard_reply:
+                return
             text_to_append = self.text_tracker.feed(frame)
             final = frame.terminal
 
@@ -809,8 +833,8 @@ def run() -> int:
                     self.response_timeout_timer.stop()
                     self.stt.pause()
                     self._stop_cues()
-                    self.orb.set_state("speaking")
-                    self.set_status("Speaking...")
+                    self._set_turn_state("speaking")
+                    self.set_status("")
                     self.chat.start_assistant()
                 self.pending_assistant_text += text_to_append
                 self.chat.append_assistant(text_to_append)
@@ -835,26 +859,35 @@ def run() -> int:
 
         def stop_current(self) -> None:
             self._stop_cues()
+            self._cancel_reply()
             self.tts.stop()
             if self.client:
                 future = self.runner.submit(self.client.abort())
                 future.add_done_callback(self.bridge.aborted.emit)
-            self.orb.set_state("thinking")
-            self.set_status("Stopping...")
+            self._set_turn_state("stopping")
+            self.set_status("Stopping…")
+
+        def _cancel_reply(self) -> None:
+            self._discard_reply = True
+            self._fallback_future = None
+            self.tts_flush_timer.stop()
+            self.response_timeout_timer.stop()
 
         def _close_client(self) -> None:
             # Close the websocket so a dropped or replaced client stops delivering events;
             # otherwise every reconnect leaves another live client and replies get doubled.
             client, self.client = self.client, None
+            self._history_future = None
             if client is not None:
                 self.runner.submit(client.close())
 
         def _reset_to_disconnected(self) -> None:
             self._stop_cues()
+            self._cancel_reply()
             self.tts.stop()
             self.stt.pause()
             self._close_client()
-            self.orb.set_state("disconnected")
+            self._set_turn_state("disconnected")
             self.connect_button.setText("Connect")
             self.connect_button.setEnabled(True)
             self.set_status("Disconnected")
@@ -862,7 +895,7 @@ def run() -> int:
         def _on_gateway_disconnected(self, reason: str) -> None:
             self.response_timeout_timer.stop()
             LOGGER.warning("Gateway connection lost: %s", reason)
-            was_connected = self.orb.state != "disconnected" and self.connect_button.isEnabled()
+            was_connected = self._turn_state != "disconnected" and self.connect_button.isEnabled()
             self._reset_to_disconnected()
             if was_connected:
                 self._play_cue("disconnected")
@@ -891,7 +924,7 @@ def run() -> int:
             QMessageBox.warning(self, "OpenClaw Voice", message)
 
         def _on_hotkey_ptt(self) -> None:
-            if self.orb.state == "ready":
+            if self._turn_state == "ready":
                 self.start_transcription()
 
         def _register_hotkey(self) -> None:
@@ -919,8 +952,12 @@ def run() -> int:
                     LOGGER.warning("Could not register global hotkey: %s", exc)
 
         def closeEvent(self, event: object) -> None:
+            self._closing = True
+            self._cancel_voice_download()
+            self.activity_overlay.set_state("disconnected")
+            self.activity_overlay.close()
             self._stop_cues()
-            self.tts.stop()
+            self.tts.shutdown()
             if self._hotkey_handle is not None:
                 try:
                     import keyboard

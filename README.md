@@ -7,8 +7,8 @@ The MVP is local-first:
 - Push-to-talk voice input, or hands-free with the "Hey Donna" wake word (openWakeWord).
 - RealtimeSTT with faster-whisper for transcription.
 - OpenClaw Gateway/WebChat WebSocket for session chat.
-- RealtimeTTS with Piper for spoken replies.
-- Configurable Piper executable and voice model paths.
+- Local CPU speech with Kokoro INT8 and the English Jessica voice.
+- A compact activity overlay for listening, thinking, and speaking.
 
 ![ss2](assets/ss2.png) ![ss3](assets/ss3.png)
 
@@ -24,7 +24,7 @@ The MVP is local-first:
                 ▼
 ┌──────────────────────────────┐        ┌──────────────────────────────┐
 │       Voice Input Worker     │        │      Voice Output Worker     │
-│ RealtimeSTT + faster-whisper │        │   RealtimeTTS + PiperEngine  │
+│ RealtimeSTT + faster-whisper │        │      Kokoro INT8 (CPU)     │
 │ microphone -> transcript text│        │ assistant text -> speaker    │
 └───────────────┬──────────────┘        └──────────────▲───────────────┘
                 │                                      │
@@ -68,21 +68,26 @@ cp .env.example .env # linux or macOS
 Edit .env and set CLAW_TOKEN. The app reads .env automatically.
 
 ```powershell
-uv run main.py
+make run
 ```
 
 ## Wake word ("Hey Donna")
 
 Wake word detection runs locally with [openWakeWord](https://github.com/dscripka/openWakeWord)
-whenever the orb is in the ready state. The mic is closed while Donna is thinking or speaking.
-Orb click and Ctrl+Shift+Z still work.
+whenever Donna is ready. The mic is closed while Donna is thinking or speaking.
+Use **Speak** or **Ctrl+Shift+Z** to start a turn manually.
+
+After Donna finishes speaking, the mic stays open for a follow-up window (6 s by default), so you
+can keep talking without saying "Hey Donna". If you say nothing, it quietly returns to wake word
+mode with no cue. Set `VOICECLAW_FOLLOWUP_SECONDS` to change the window, or `0` to always require
+the wake word. The window only applies when a wake word model is loaded.
 
 Donna plays a short Melanie acknowledgment on wake-up or manual activation. Wait
 for it to finish before speaking: microphone capture pauses during the clip to
 avoid transcribing Donna herself. A randomly selected thinking phrase plays once
 when a request is sent and stops as soon as the answer starts. Empty speech or a
 wake-word timeout plays “Say that again?” and returns to Ready; say “Hey Donna”
-or tap the orb to retry. Unexpected connection loss plays “I lost the connection.”
+or click **Speak** to retry. Unexpected connection loss plays “I lost the connection.”
 Intentional disconnects and normal response completion are silent.
 
 Source recordings are in `assets/melanie11/`. The app uses trimmed WAV copies in
@@ -101,6 +106,29 @@ false triggers vs misses. The base openWakeWord models download automatically on
 
 ## macOS App
 
+### Standalone Apple Silicon release
+
+```sh
+bash scripts/build_macos_release.sh
+```
+
+The release build produces `dist/release/Donna.app` and `Donna-macOS-arm64.zip`
+for Apple Silicon Macs running macOS 14 or later. The Jessica assets are bundled so speech synthesis works offline. OpenClaw still runs separately. The build support uses a
+separate virtual environment under `build/macos-release`.
+
+When running from a checkout, Donna automatically downloads the Jessica assets
+(136 MiB) on first launch and caches them for offline use. On a standalone
+install, Gateway settings can be supplied in
+`~/Library/Application Support/OpenClaw Voice/settings.json` with
+`gateway_url`, `auth_token`, and `session_key` as needed.
+
+For a public release, set `VOICECLAW_SIGNING_IDENTITY` to the Developer ID
+Application identity and `VOICECLAW_NOTARY_PROFILE` to the configured
+`notarytool` Keychain profile before building. With neither set, the script
+creates an ad-hoc signed local test build.
+
+### Launcher for a local checkout
+
 To create a double-clickable macOS app bundle:
 
 ```sh
@@ -115,7 +143,7 @@ dist/VoiceClaw.app
 
 You can open it from Finder, or copy it to `/Applications`. The app bundle launches the project through `.venv/bin/python`, loads `.env` from the project folder, and re-runs `uv sync` if the virtual environment is missing.
 
-On first launch, macOS may ask for microphone permission. To use the global `Ctrl+Shift+Z` hotkey, also allow VoiceClaw in **System Settings > Privacy & Security > Accessibility**. Clicking the orb works without Accessibility permission.
+On first launch, macOS may ask for microphone permission. To use the global `Ctrl+Shift+Z` hotkey, also allow VoiceClaw in **System Settings > Privacy & Security > Accessibility**. Clicking **Speak** works without Accessibility permission.
 
 ## Getting The Gateway Token
 
@@ -157,10 +185,6 @@ Look for:
 }
 ```
 
-## Personalisation
-
-Place an image at `assets/avatar.png` (or `.jpg` / `.jpeg`) to show it inside the orb, cropped to a circle. Square source images work best. If no file is present the orb falls back to the default gradient.
-
 ## How To Use
 
 ### Setup (once per session)
@@ -169,40 +193,32 @@ Place an image at `assets/avatar.png` (or `.jpg` / `.jpeg`) to show it inside th
    
    ```powershell
    openclaw gateway
-   uv run main.py
+   make run
    ```
-2. Click **Connect** and wait for the status bar to show `Connected`.
-3. Confirm `[history loaded]` appears in the transcript.
+2. Click **Connect**. Recent messages from the session appear in the transcript.
 
 ### Each conversation turn
 
-1. **Click the orb or press `Ctrl+Shift+Z`** — the status changes to `Listening...`.
+1. **Click Speak or press `Ctrl+Shift+Z`**. A temporary **Listening…** line appears in the chat.
    Wait about a second before speaking; the app clears any audio echo first.
 2. **Speak your message** naturally, then stop talking.
-   The app detects ~1–2 seconds of silence to know you are done, then shows `Sending...`.
+   The app detects when you stop speaking and shows **Thinking…** below your message.
 3. **Wait for the reply.** Simple responses take 5–15 seconds; tool-use responses (weather, search, etc.) can take 20–40 seconds.
 4. The reply appears in the transcript and is spoken aloud.
    Status returns to `Ready` when done.
 5. Repeat from step 1.
 
-### Things to avoid
-
-- Do not click **Push To Talk** while the assistant is still speaking — the microphone will pick up Piper's audio.
-- Do not click **Push To Talk** multiple times in a row — each click queues a new recording session.
-- Do not close the window mid-response — click **Stop** first.
+The corner overlay follows the same turn. It appears for listening, thinking,
+and speaking, then hides when Donna is ready or disconnected. It leaves mouse
+and keyboard input with the app underneath it.
 
 ## Manual Smoke Checklist
 
-1. Start `openclaw gateway`.
-2. Confirm Gateway auth details are available if your Gateway requires a token or password.
-3. Launch `uv run main.py`.
-4. Click `Connect` and confirm `[history loaded]` appears in the transcript.
-5. Configure Piper executable, `.onnx` voice model, and optional `.json` config path if not set in `.env`.
-6. Click `Push To Talk`, wait ~1 second, speak one turn, then stop talking.
-7. Confirm the transcribed text appears as a `user:` message.
-8. Wait for the assistant reply to appear in the transcript and be spoken aloud.
-9. Click `Stop` during a reply and confirm speech stops and the OpenClaw run aborts.
-10. Start another push-to-talk turn and confirm the same session continues.
+1. Start OpenClaw Gateway and run `make run`.
+2. Wait for Jessica to finish setting up, then click **Connect**.
+3. Click **Speak** or say “Hey Donna.” Verify the overlay appears without taking focus.
+4. Speak, then confirm the transcript and Jessica's reply. Verify the overlay follows the turn and the automatic follow-up opens silently.
+5. Click **Stop** during a reply to stop the audio and abort the OpenClaw run.
 
 ## Tests
 
@@ -222,62 +238,7 @@ logs/YYYY-MM-DD.log
 
 A new file is created each day the app starts. Files older than 14 days are deleted automatically on startup. Tokens and passwords are redacted before log lines are written. If Gateway connection or message sending fails, this file is the first thing to inspect.
 
-## Manual patches
+## Language and speech
 
-These are fixes applied directly to venv library files. **Re-apply them after recreating the venv or upgrading the affected package.**
-
-### RealtimeTTS — suppress Piper console windows on Windows
-
-**File:** `.venv/Lib/site-packages/RealtimeTTS/engines/piper_engine.py`
-
-**Problem:** `PiperEngine.synthesize` calls `subprocess.run` without `CREATE_NO_WINDOW`, so Windows flashes a console window for every sentence spoken.
-
-**Fix:** Add `import sys` at the top of the file, then change the `subprocess.run` call in `synthesize`:
-
-```python
-creation_flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-result = subprocess.run(
-    cmd_list,
-    input=text.encode("utf-8"),
-    capture_output=True,
-    check=True,
-    shell=False,
-    creationflags=creation_flags,
-)
-```
-
-## Language And Speech
-
-The app is English-only (`base.en` Whisper model, language fixed to `en`) and wraps each voice turn with an instruction asking OpenClaw to reply in English only.
-
-Piper speech requires a voice model:
-
-- `Piper executable`: optional if `piper`/`piper.exe` is already on `PATH`.
-- `Piper voice .onnx`: required.
-- `Piper config .json`: optional; Piper can often derive it from `<voice>.onnx.json`.
-
-### macOS Piper setup
-
-`RealtimeTTS` defaults to looking for `piper.exe`, which does not exist on macOS. Use the `piper-tts` Python package instead:
-
-1. Install the wheel bundled in `assets/`:
-
-```sh
-uv pip install assets/piper_tts-1.4.2-cp39-abi3-macosx_11_0_arm64.whl
-```
-
-2. Download the voice model into `models/piper/`:
-
-```sh
-mkdir -p models/piper
-uv run python -m piper.download_voices --download-dir models/piper en_US-hfc_female-medium
-```
-
-3. Set the paths in `.env`:
-
-```sh
-PIPER_EXECUTABLE=/absolute/path/to/voice-claw/.venv/bin/piper
-PIPER_MODEL_PATH=/absolute/path/to/voice-claw/models/piper/en_US-hfc_female-medium.onnx
-```
-
-The `.onnx.json` config is downloaded alongside the model and picked up automatically.
+Donna uses English for both Whisper transcription and Kokoro speech. Each voice
+turn also asks OpenClaw for a concise English reply.

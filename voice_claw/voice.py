@@ -7,7 +7,7 @@ import threading
 import time
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from .app_logging import preview
@@ -15,6 +15,7 @@ from .config import AppConfig
 
 
 LOGGER = logging.getLogger(__name__)
+WAKE_WORD_TIMEOUT = 5.0  # seconds to wait for speech after a wake word
 SENTENCE_RE = re.compile(r"(.+?(?<![A-Z])[.!?](?:\s+|$))", re.DOTALL)
 
 _MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
@@ -68,92 +69,8 @@ class SentenceBuffer:
     def clear(self) -> None:
         self._buffer = ""
 
-
-@dataclass(slots=True)
-class TTSService:
-    config: AppConfig
-    on_error: Callable[[str], None] | None = None
-    on_audio_done: Callable[[], None] | None = None
-    _stream: object | None = None
-    _lock: threading.Lock = field(default_factory=threading.Lock)
-    _buffer: SentenceBuffer = field(default_factory=SentenceBuffer)
-    _reported_setup_error: bool = False
-
-    def speak_delta(self, text: str, final: bool = False) -> None:
-        for sentence in self._buffer.push(text, final=final):
-            self.speak(sentence)
-
-    def speak(self, text: str) -> None:
-        if not text.strip():
-            return
-        if not self.config.piper_model_path:
-            if not self._reported_setup_error:
-                self._reported_setup_error = True
-                self._report_error("TTS is not configured: set the Piper voice .onnx path.")
-            return
-        try:
-            text = _clean_for_tts(text)
-            if not text.strip():
-                return
-            LOGGER.info("Speaking text via TTS: chars=%s", len(text))
-            LOGGER.debug("TTS text: %r", preview(text))
-            stream = self._get_stream()
-            stream.feed(text)
-            stream.play_async()
-        except Exception as exc:  # pragma: no cover - depends on audio backend
-            self._report_error(f"TTS failed: {exc}")
-
-    def stop(self) -> None:
-        self._buffer.clear()
-        with self._lock:
-            stream = self._stream
-        if stream is None:
-            return
-        try:
-            LOGGER.info("Stopping TTS")
-            stream.stop()
-        except Exception as exc:  # pragma: no cover - depends on audio backend
-            self._report_error(f"Could not stop TTS: {exc}")
-
-    def _get_stream(self) -> object:
-        with self._lock:
-            if self._stream is not None:
-                return self._stream
-
-            from RealtimeTTS import PiperEngine, PiperVoice, TextToAudioStream
-
-            kwargs = {}
-            if self.config.piper_executable:
-                kwargs["piper_path"] = self.config.piper_executable
-            if self.config.piper_model_path:
-                kwargs["voice"] = PiperVoice(
-                    model_file=self.config.piper_model_path,
-                    config_file=self.config.piper_config_path or None,
-                )
-
-            LOGGER.info(
-                "Initializing Piper TTS: executable=%s model_configured=%s config_configured=%s",
-                self.config.piper_executable or "default",
-                bool(self.config.piper_model_path),
-                bool(self.config.piper_config_path),
-            )
-            engine = PiperEngine(**kwargs)
-            on_done = self.on_audio_done
-            self._stream = TextToAudioStream(
-                engine,
-                on_audio_stream_stop=on_done,
-            )
-            return self._stream
-
-    def warmup(self) -> None:
-        if not self.config.piper_model_path:
-            return
-        threading.Thread(target=self._get_stream, daemon=True, name="tts-warmup").start()
-
-    def _report_error(self, message: str) -> None:
-        LOGGER.error(message)
-        if self.on_error:
-            self.on_error(message)
+    def has_pending(self) -> bool:
+        return bool(self._buffer.strip())
 
 
 class STTService:
@@ -162,7 +79,7 @@ class STTService:
     One AudioToTextRecorder is built once (Whisper model + wake word model load
     a single time) and reused for every turn. With a wake word model configured
     the recorder listens for it continuously; `trigger_manual` bypasses it for
-    orb clicks and the global hotkey. Without a wake word model the recorder
+    the Speak button and the global hotkey. Without a wake word model the recorder
     only listens after `trigger_manual`.
     """
 
@@ -179,6 +96,8 @@ class STTService:
         self._wake_enabled = False
         self._on_wake: Callable[[], None] | None = None
         self._on_idle: Callable[[], None] | None = None
+        self._on_followup_end: Callable[[], None] | None = None
+        self._followup = False
 
     @property
     def wake_enabled(self) -> bool:
@@ -212,7 +131,13 @@ class STTService:
                 def on_wakeword_detected() -> None:
                     # The recorder fires this on every audio frame the score stays above the
                     # threshold (~17x per utterance); react only to the first until the turn ends.
-                    if self._wake_fired.is_set():
+                    recorder = self._recorder
+                    if (
+                        recorder is None
+                        or not recorder.use_wake_words  # type: ignore[attr-defined]
+                        or self._followup
+                        or self._wake_fired.is_set()
+                    ):
                         return
                     self._wake_fired.set()
                     LOGGER.info("Wake word detected")
@@ -222,6 +147,13 @@ class STTService:
 
                 def on_wakeword_timeout() -> None:
                     self._wake_fired.clear()
+                    if self._reset_followup():
+                        # Follow-up window with no speech: not a failed wake word, so stay silent.
+                        self._set_microphone(False)
+                        LOGGER.info("Follow-up window ended with no speech")
+                        if self._on_followup_end:
+                            self._on_followup_end()
+                        return
                     LOGGER.info("Wake word heard but no speech followed")
                     if self._on_idle:
                         self._on_idle()
@@ -243,7 +175,7 @@ class STTService:
                         wakeword_backend="openwakeword",
                         openwakeword_model_paths=wake_model,
                         wake_words_sensitivity=self.config.wake_word_sensitivity,
-                        wake_word_timeout=5.0,
+                        wake_word_timeout=WAKE_WORD_TIMEOUT,
                         on_wakeword_detected=on_wakeword_detected,
                         on_wakeword_timeout=on_wakeword_timeout,
                     )
@@ -270,10 +202,13 @@ class STTService:
         on_text: Callable[[str], None],
         on_idle: Callable[[], None],
         on_wake: Callable[[], None] | None = None,
+        on_followup_end: Callable[[], None] | None = None,
     ) -> None:
-        """Start the listen loop (idempotent). `on_idle` fires when a turn yields no text."""
+        """Start the listen loop (idempotent). `on_idle` fires when a turn yields no text;
+        `on_followup_end` fires instead when a follow-up window (see `trigger_manual`) hears nothing."""
         self._on_wake = on_wake
         self._on_idle = on_idle
+        self._on_followup_end = on_followup_end
         if self._thread is not None and self._thread.is_alive():
             return
         self._thread = threading.Thread(
@@ -302,6 +237,7 @@ class STTService:
             if self._shutdown.is_set():
                 break
             self._wake_fired.clear()
+            followup = self._reset_followup()
             took = time.monotonic() - self._t_speech_end if self._t_speech_end else 0.0
             self._t_speech_end = 0.0
             LOGGER.info("STT completed: chars=%s transcribe=%.2fs", len(text), took)
@@ -314,29 +250,60 @@ class STTService:
                 recorder.continuous_listening = False  # type: ignore[attr-defined]
             if text:
                 on_text(text)
+            elif followup and self._on_followup_end:
+                self._set_microphone(False)
+                self._on_followup_end()
             else:
                 on_idle()
 
-    def trigger_manual(self) -> None:
-        """Start listening now without needing the wake word."""
+    def _reset_followup(self) -> bool:
+        """Leave follow-up mode; returns whether it was active."""
+        was, self._followup = self._followup, False
+        if was and self._recorder is not None:
+            self._recorder.wake_word_timeout = WAKE_WORD_TIMEOUT  # type: ignore[attr-defined]
+            self._recorder.wake_word_detect_time = 0  # type: ignore[attr-defined]
+            self._recorder.wakeword_detected = False  # type: ignore[attr-defined]
+            self._recorder.start_recording_on_voice_activity = False  # type: ignore[attr-defined]
+            # Keep wake detection disabled until resume() clears the previous audio and scores.
+        return was
+
+    def trigger_manual(self, followup_timeout: float | None = None) -> None:
+        """Start listening now without needing the wake word.
+
+        With `followup_timeout` (wake word mode only) this is a follow-up window: if no speech
+        starts within that many seconds the turn ends via `on_followup_end`, not `on_idle`.
+        """
         recorder = self._recorder
+        if followup_timeout is not None and recorder is not None and self._wake_enabled:
+            self._followup = True
+            recorder.wake_word_timeout = followup_timeout  # type: ignore[attr-defined]
+            # The mic is already armed for speech. Skip wake detection so it cannot
+            # play another acknowledgment or restart the follow-up timeout.
+            recorder.use_wake_words = False  # type: ignore[attr-defined]
         if recorder is not None:
             recorder.clear_audio_queue()  # discard pre-cue input before reopening capture
-        self._set_microphone(True)
         if recorder is not None and self._wake_enabled:
             # Same state the recorder enters after a real wake word detection
             # (the recording worker runs in-process, so this is safe to set here).
             recorder.wake_word_detect_time = time.time()  # type: ignore[attr-defined]
             recorder.wakeword_detected = True  # type: ignore[attr-defined]
+        self._set_microphone(True)
         self._manual.set()
 
     def pause(self) -> None:
         self._set_microphone(False)
+        self._reset_followup()
 
     def resume(self) -> None:
         """Re-open the mic for wake word detection (no-op in push-to-talk-only mode)."""
-        if self._wake_enabled:
-            self._set_microphone(True)
+        recorder = self._recorder
+        if not self._wake_enabled or recorder is None:
+            return
+        if not recorder.use_wake_words:  # type: ignore[attr-defined]
+            recorder.clear_audio_queue()  # type: ignore[attr-defined]
+            recorder.owwModel.reset()  # type: ignore[attr-defined]
+            recorder.use_wake_words = True  # type: ignore[attr-defined]
+        self._set_microphone(True)
 
     def _set_microphone(self, on: bool) -> None:
         recorder = self._recorder

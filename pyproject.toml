@@ -8,12 +8,21 @@ dependencies = [
     "PySide6>=6.7",
     "RealtimeSTT[faster-whisper]>=0.3",
     "openwakeword>=0.6",
-    "RealtimeTTS[piper]>=0.5",
+    "kokoro-onnx==0.6.1",
     "platformdirs>=4.2",
     "websockets>=14",
     "keyboard>=0.13",
     "pynput>=1.8.2",
 ]
+
+[dependency-groups]
+macos-build = [
+    "pyinstaller>=6.22,<7",
+]
+
+[tool.uv]
+# openWakeWord 0.6 requires tflite-runtime on Linux, which has no Python 3.12 wheel.
+environments = ["sys_platform == 'darwin'", "sys_platform == 'win32'"]
 
 [project.scripts]
 voice-claw = "voice_claw.app:run"

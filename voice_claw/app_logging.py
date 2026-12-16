@@ -5,11 +5,17 @@ from __future__ import annotations
 import logging
 import os
 import re
+import sys
 from datetime import date, timedelta
 from pathlib import Path
 
 
-LOG_DIR = Path("logs")
+if getattr(sys, "frozen", False):
+    from platformdirs import user_log_path
+
+    LOG_DIR = user_log_path("OpenClaw Voice", "OpenClaw")
+else:
+    LOG_DIR = Path("logs")
 _KEEP_DAYS = 14
 
 SECRET_PATTERNS = [
