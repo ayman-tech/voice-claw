@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from concurrent.futures import Future
+from dataclasses import replace
 import logging
 import sys
 import threading
@@ -291,6 +292,7 @@ def run() -> int:
             self._turn_sent_at = 0.0
             self._turn_first_text_at = 0.0
             self._history_future: Future | None = None
+            self._transcript_session: tuple[str, str] | None = None
             self._turn_state = "disconnected"
             self._discard_reply = False
             self._fallback_future = None
@@ -458,12 +460,21 @@ def run() -> int:
 
         def _sync_fields_from_config(self) -> None:
             token_state = "token set" if self.config.auth_token else "token missing"
+            session = self._transcript_session[1] if self._transcript_session else self.config.active_session_key()
             self.summary = (
-                f"{self.config.gateway_url} | session {self.config.session_key} | "
+                f"{self.config.gateway_url} | session {session} | "
                 f"STT {self.config.stt_model}/{self.config.stt_device} | "
                 f"TTS Jessica | {token_state}"
             )
             self._title_label.setToolTip(self.summary)
+
+        def _show_session(self, gateway_url: str, session_key: str) -> None:
+            session = (gateway_url, session_key)
+            if self._transcript_session != session:
+                self._transcript_session = session
+                self._history_future = None
+                self.chat.replace_history([])
+                self._sync_fields_from_config()
 
         def _sync_config_from_fields(self) -> None:
             self.config = load_config()
@@ -567,15 +578,14 @@ def run() -> int:
                 self.disconnect_gateway()
 
         def connect_gateway(self) -> None:
-            old_session = (self.config.gateway_url, self.config.session_key)
             self.save_settings()
-            if old_session != (self.config.gateway_url, self.config.session_key):
-                self.chat.replace_history([])
+            session = self.config.active_session_key()
+            self._show_session(self.config.gateway_url, session)
             self.connect_button.setEnabled(False)
             self.set_status("Connecting...")
             self._close_client()
             self.client = OpenClawClient(
-                self.config,
+                replace(self.config, session_key=session),
                 on_chat=self.bridge.delta.emit,
                 on_run_ended=self.bridge.run_ended.emit,
                 on_disconnect=self.bridge.gateway_disconnected.emit,
@@ -781,6 +791,11 @@ def run() -> int:
                 return
             self.stt.pause()
             self.tts.stop()  # a new turn supersedes anything still queued or playing from the last one
+            session = self.config.active_session_key()
+            if self.client.config.session_key != session:
+                self.client.config = replace(self.client.config, session_key=session)
+                self.client.active_run_id = None
+                self._show_session(self.client.config.gateway_url, session)
             self._discard_reply = False
             self._fallback_future = None
             self.pending_assistant_text = ""

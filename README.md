@@ -212,6 +212,15 @@ The corner overlay follows the same turn. It appears for listening, thinking,
 and speaking, then hides when Donna is ready or disconnected. It leaves mouse
 and keyboard input with the app underneath it.
 
+### Daily conversations
+
+Set `daily_session_reset_start` in Donna's `settings.json`, or
+`VOICECLAW_DAILY_SESSION_RESET_START` in `.env`, to the first reset date
+in `YYYY-MM-DD` format. Starting at 4 a.m. local time on that date, Donna uses
+a separate OpenClaw thread for each day. The first voice turn after 4 a.m.
+uses the new thread even if Donna was open overnight. Past threads can be
+found in OpenClaw using the configured session key and the date suffix.
+
 ## Manual Smoke Checklist
 
 1. Start OpenClaw Gateway and run `make run`.

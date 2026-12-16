@@ -6,6 +6,7 @@ import json
 import os
 import uuid
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ class AppConfig:
     model: str = "openclaw/default"
     agent_id: str = ""
     session_key: str = "webchat:voice-desktop"
+    daily_session_reset_start: str = ""
     message_channel: str = "webchat"
     device_id: str = ""
     stt_model: str = "base.en"
@@ -40,6 +42,19 @@ class AppConfig:
     wake_word_sensitivity: float = 0.5
     followup_seconds: float = 6.0
 
+    def active_session_key(self, now: datetime | None = None) -> str:
+        """Keep the same Donna thread from 4 a.m. to 4 a.m. in local time."""
+        if not self.daily_session_reset_start:
+            return self.session_key
+        now = now if now is not None else datetime.now()
+        day = now.date()
+        if now.hour < 4:
+            day -= timedelta(days=1)
+        day_key = day.isoformat()
+        if day_key < self.daily_session_reset_start:
+            return self.session_key
+        return f"{self.session_key}:{day_key}"
+
 
 ENV_CONFIG_MAP = {
     "VOICECLAW_GATEWAY_URL": "gateway_url",
@@ -48,6 +63,7 @@ ENV_CONFIG_MAP = {
     "VOICECLAW_MODEL": "model",
     "VOICECLAW_AGENT_ID": "agent_id",
     "VOICECLAW_SESSION_KEY": "session_key",
+    "VOICECLAW_DAILY_SESSION_RESET_START": "daily_session_reset_start",
     "VOICECLAW_MESSAGE_CHANNEL": "message_channel",
     "VOICECLAW_STT_MODEL": "stt_model",
     "VOICECLAW_STT_DEVICE": "stt_device",

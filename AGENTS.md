@@ -26,6 +26,7 @@ Microphone → RealtimeSTT / faster-whisper → user text
 ## Gateway contract and session ownership
 
 - The client connects to `VOICECLAW_GATEWAY_URL` (default `ws://127.0.0.1:18789`), waits for `connect.challenge`, and requests protocol v4 with `chat-only-assistant-text`. The handshake uses `VOICECLAW_TOKEN` and/or `VOICECLAW_PASSWORD` when configured.
+- When `daily_session_reset_start` is configured, Donna appends the local conversation date to the base session key. The date changes at 4 a.m. and is resolved on connect and before each send. The underlying OpenClaw policy is independent of Donna’s daily routing.
 - `chat.send` uses `VOICECLAW_SESSION_KEY` (default `webchat:voice-desktop`), the transcript with an English and concise-speech instruction, and a generated idempotency key. The client expects the key to be used as the run ID and registers it before sending so that early events can be matched. `chat.abort` targets the session and active run when available.
 - The send payload has no model selector. `model`, `agent_id`, `message_channel`, and `device_id` are stored config fields with no role in the current Gateway requests. Model selection follows the OpenClaw session. Adding a model picker or agent switching requires checking the Gateway’s session and routing capabilities.
 - The reader forwards `chat` frames for the active run. `status` is progress only. `final`, `aborted`, and `error` are terminal, and the run-ended callback fires once per active run. Agent lifecycle and tool event streams are outside the reply path.
