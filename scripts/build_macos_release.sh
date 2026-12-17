@@ -55,7 +55,8 @@ fi
   --add-data "$PWD/assets/voice-claw.ico:assets" \
   --add-data "$PWD/models/wake/hey_donna.onnx:models/wake" \
   --add-data "$VOICE:jessica_voice" \
-  --collect-data openwakeword --collect-data espeakng_loader \
+  --collect-data openwakeword --hidden-import openwakeword.model \
+  --collect-data espeakng_loader \
   --collect-data kokoro_onnx \
   --collect-binaries espeakng_loader \
   --collect-data certifi --hidden-import PySide6.QtMultimedia \
