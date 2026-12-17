@@ -56,6 +56,9 @@ fi
   --add-data "$PWD/models/wake/hey_donna.onnx:models/wake" \
   --add-data "$VOICE:jessica_voice" \
   --collect-data openwakeword --hidden-import openwakeword.model \
+  --collect-data RealtimeSTT --collect-data faster_whisper \
+  --hidden-import RealtimeSTT.transcription_engines.faster_whisper_engine \
+  --hidden-import faster_whisper \
   --collect-data espeakng_loader \
   --collect-data kokoro_onnx \
   --collect-binaries espeakng_loader \

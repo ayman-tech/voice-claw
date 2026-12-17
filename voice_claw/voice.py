@@ -97,6 +97,7 @@ class STTService:
         self._on_wake: Callable[[], None] | None = None
         self._on_idle: Callable[[], None] | None = None
         self._on_followup_end: Callable[[], None] | None = None
+        self._on_ready: Callable[[], None] | None = None
         self._followup = False
 
     @property
@@ -201,13 +202,17 @@ class STTService:
         on_idle: Callable[[], None],
         on_wake: Callable[[], None] | None = None,
         on_followup_end: Callable[[], None] | None = None,
+        on_ready: Callable[[], None] | None = None,
     ) -> None:
         """Start the listen loop (idempotent). `on_idle` fires when a turn yields no text;
         `on_followup_end` fires instead when a follow-up window (see `trigger_manual`) hears nothing."""
         self._on_wake = on_wake
         self._on_idle = on_idle
         self._on_followup_end = on_followup_end
+        self._on_ready = on_ready
         if self._thread is not None and self._thread.is_alive():
+            if self._recorder is not None and on_ready:
+                on_ready()
             return
         self._thread = threading.Thread(
             target=self._loop, args=(on_text, on_idle), name="openclaw-stt", daemon=True
@@ -216,6 +221,8 @@ class STTService:
 
     def _loop(self, on_text: Callable[[str], None], on_idle: Callable[[], None]) -> None:
         recorder = self._get_recorder()
+        if recorder is not None and not self._shutdown.is_set() and self._on_ready:
+            self._on_ready()
         while recorder is not None and not self._shutdown.is_set():
             if not self._wake_enabled:
                 self._manual.wait()

@@ -332,7 +332,7 @@ def run() -> int:
             self.bridge.delta.connect(self.handle_delta)
             self.bridge.error.connect(self.show_error, Qt.ConnectionType.QueuedConnection)
             self.bridge.user_text.connect(self.send_user_text)
-            self.bridge.stt_ready.connect(self._on_stt_ready)
+            self.bridge.stt_ready.connect(self._on_stt_initialized)
             self.bridge.stt_wake.connect(self._on_stt_ready)
             self.bridge.stt_done.connect(self._on_stt_done)
             self.bridge.stt_followup_end.connect(self._on_followup_end)
@@ -628,18 +628,22 @@ def run() -> int:
                 return
             self.connect_button.setText("Disconnect")
             self.connect_button.setEnabled(True)
-            self._set_turn_state("ready")
-            self.set_status(self._ready_text())
+            self._set_turn_state("warming")
+            self.set_status("Starting speech recognition…")
             if token_to_save and not save_gateway_token(client.config.gateway_url, token_to_save):
-                self.set_status("Connected. The token could not be saved to the credential store.")
+                self._voice_message("Connected. The token could not be saved to the credential store.")
             self.load_history()
             self.stt.start(
                 on_text=self.bridge.user_text.emit,
                 on_idle=self.bridge.stt_done.emit,
                 on_wake=self.bridge.stt_wake.emit,
                 on_followup_end=self.bridge.stt_followup_end.emit,
+                on_ready=self.bridge.stt_ready.emit,
             )
-            self.stt.resume()
+
+        def _on_stt_initialized(self) -> None:
+            if self.client and self.client.connected and self._turn_state == "warming":
+                self._set_ready()
 
         def _prompt_gateway_token(self, *, invalid: bool) -> None:
             dialog = QInputDialog(self)
@@ -810,7 +814,7 @@ def run() -> int:
             self._on_stt_ready()
 
         def _on_stt_ready(self) -> None:
-            if not self.client or not self.client.connected:
+            if not self.client or not self.client.connected or self._turn_state != "ready":
                 return
             self.tts.stop()
             self.stt.pause()
