@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
@@ -19,6 +20,7 @@ except ModuleNotFoundError:  # pragma: no cover - dependency is installed in nor
 
 APP_NAME = "OpenClaw Voice"
 APP_AUTHOR = "OpenClaw"
+WAKE_SENSITIVITY_ENV = "VOICECLAW_WAKE_SENSITIVITY"
 
 
 @dataclass(slots=True)
@@ -72,7 +74,7 @@ ENV_CONFIG_MAP = {
     "VOICECLAW_STT_PROMPT": "stt_initial_prompt",
     "VOICECLAW_WAKE_WORD": "wake_word_enabled",
     "VOICECLAW_WAKE_MODEL": "wake_word_model_path",
-    "VOICECLAW_WAKE_SENSITIVITY": "wake_word_sensitivity",
+    WAKE_SENSITIVITY_ENV: "wake_word_sensitivity",
     "VOICECLAW_FOLLOWUP_SECONDS": "followup_seconds",
 }
 
@@ -140,6 +142,28 @@ def save_config(config: AppConfig, path: Path | None = None) -> Path:
         encoding="utf-8",
     )
     return target
+
+
+def save_wake_word_sensitivity(threshold: float) -> None:
+    """Save just the detector threshold without persisting environment overrides."""
+    target = config_path()
+    try:
+        settings = json.loads(target.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        settings = {"device_id": str(uuid.uuid4())}
+    if not isinstance(settings, dict):
+        raise ValueError("Settings must be a JSON object.")
+    settings["wake_word_sensitivity"] = threshold
+    target.parent.mkdir(parents=True, exist_ok=True)
+    file = tempfile.NamedTemporaryFile(dir=target.parent, mode="w", encoding="utf-8", delete=False)
+    temp_path = Path(file.name)
+    try:
+        with file:
+            json.dump(settings, file, indent=2, sort_keys=True)
+            file.write("\n")
+        temp_path.replace(target)
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 def _coerce(value: str, current: Any) -> Any:

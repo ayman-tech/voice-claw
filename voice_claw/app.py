@@ -7,11 +7,13 @@ from pathlib import Path
 from concurrent.futures import Future
 from dataclasses import replace
 import logging
+import math
+import os
 import sys
 import threading
 import time
 
-from .config import load_config, load_dotenv
+from .config import WAKE_SENSITIVITY_ENV, load_config, load_dotenv, save_wake_word_sensitivity
 from .app_logging import setup_logging
 from .openclaw_client import ENGLISH_ONLY_PREFIX, ChatFrame, GatewayRequestError, OpenClawClient, extract_text
 from .gateway_credentials import load_gateway_token, save_gateway_token
@@ -78,6 +80,10 @@ QPushButton:hover {
 }
 QPushButton:pressed { background-color: #111e36; }
 QPushButton:disabled { color: #2a3a50; background-color: #0e1626; border-color: #141e30; }
+QPushButton#settings_button { min-width: 0; background-color: transparent; }
+QPushButton#settings_button:hover { background-color: #243860; }
+QLabel#settings_heading { color: #d0d0f0; font-size: 16px; font-weight: 600; }
+QLabel#settings_hint { color: #a3a6bc; font-size: 13px; }
 QScrollArea#chat, QScrollArea#chat > QWidget {
     background-color: #0a0a14;
     border: none;
@@ -123,6 +129,8 @@ def run() -> int:
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import (
         QApplication,
+        QDialog,
+        QDialogButtonBox,
         QHBoxLayout,
         QInputDialog,
         QLabel,
@@ -133,6 +141,7 @@ def run() -> int:
         QPushButton,
         QScrollArea,
         QSizePolicy,
+        QSlider,
         QVBoxLayout,
         QWidget,
     )
@@ -351,7 +360,6 @@ def run() -> int:
             layout.setContentsMargins(24, 16, 24, 14)
             layout.setSpacing(6)
 
-            # Top bar: title on left, connect button on right
             top_bar = QHBoxLayout()
             top_bar.setSpacing(12)
 
@@ -361,9 +369,13 @@ def run() -> int:
             self._title_label = title
 
             self.connect_button = QPushButton("Connect")
+            settings_button = QPushButton("Settings")
+            settings_button.setObjectName("settings_button")
+            settings_button.clicked.connect(self._open_settings)
 
             top_bar.addWidget(title)
             top_bar.addStretch()
+            top_bar.addWidget(settings_button)
             top_bar.addWidget(self.connect_button, alignment=Qt.AlignmentFlag.AlignRight)
             layout.addLayout(top_bar)
 
@@ -483,6 +495,85 @@ def run() -> int:
         def _sync_config_from_fields(self) -> None:
             self.config = load_config()
             self._sync_fields_from_config()
+
+        def _open_settings(self) -> None:
+            config = load_config()
+            overridden = bool(os.environ.get(WAKE_SENSITIVITY_ENV))
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Donna Settings")
+            dialog.setMinimumWidth(390)
+            layout = QVBoxLayout(dialog)
+            layout.setContentsMargins(22, 20, 22, 18)
+            layout.setSpacing(10)
+
+            heading = QLabel("Wake word sensitivity")
+            heading.setObjectName("settings_heading")
+            value = QLabel()
+            header = QHBoxLayout()
+            header.addWidget(heading, stretch=1)
+            header.addWidget(value)
+            layout.addLayout(header)
+
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setAccessibleName(heading.text())
+            slider.setRange(1, 99)
+            slider.setPageStep(10)
+            # The detector compares confidence against a threshold, so a lower
+            # threshold corresponds to higher sensitivity in the interface.
+            threshold = config.wake_word_sensitivity
+            slider.setValue(round(100 * (1 - threshold)) if math.isfinite(threshold) else 50)
+            initial = slider.value()
+            value.setText(f"{initial}%")
+            slider.setEnabled(not overridden)
+            layout.addWidget(slider)
+
+            labels = QHBoxLayout()
+            fewer = QLabel("Fewer false wakes")
+            easier = QLabel("Easier to wake")
+            fewer.setObjectName("settings_hint")
+            easier.setObjectName("settings_hint")
+            labels.addWidget(fewer)
+            labels.addStretch()
+            labels.addWidget(easier)
+            layout.addLayout(labels)
+
+            hint = QLabel(
+                f"Controlled by {WAKE_SENSITIVITY_ENV}."
+                if overridden else "Changes take effect the next time you connect."
+            )
+            hint.setWordWrap(True)
+            hint.setObjectName("settings_hint")
+            layout.addWidget(hint)
+            layout.addSpacing(4)
+
+            buttons = QDialogButtonBox(
+                QDialogButtonBox.StandardButton.Close if overridden else
+                QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Save
+            )
+            layout.addWidget(buttons)
+            buttons.rejected.connect(dialog.reject)
+
+            if not overridden:
+                save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
+                save_button.setEnabled(False)
+
+                def update_value(sensitivity: int) -> None:
+                    value.setText(f"{sensitivity}%")
+                    save_button.setEnabled(sensitivity != initial)
+
+                def save() -> None:
+                    try:
+                        save_wake_word_sensitivity((100 - slider.value()) / 100)
+                    except (OSError, ValueError):
+                        LOGGER.exception("Could not save wake word sensitivity")
+                        QMessageBox.warning(dialog, "Could not save settings", "Donna could not write its settings file.")
+                        return
+                    dialog.accept()
+
+                slider.valueChanged.connect(update_value)
+                buttons.accepted.connect(save)
+            dialog.exec()
+            dialog.deleteLater()
 
         def save_settings(self) -> None:
             old = self.config
