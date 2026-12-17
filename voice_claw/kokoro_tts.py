@@ -3,6 +3,7 @@
 import base64
 import json
 import logging
+import math
 import sys
 from collections import deque
 from pathlib import Path
@@ -30,6 +31,7 @@ class KokoroTTS(QObject):
         self._ready = False
         self._process = None
         self._audio = None
+        self._volume = 1.0
         self._device = None
         self.needs_repair = False
         self._failed_since_start = False
@@ -71,6 +73,16 @@ class KokoroTTS(QObject):
 
     def is_busy(self):
         return bool(self._buffer.has_pending() or self._queued or self._in_flight or self._ready_audio or self._audio)
+
+    def set_volume(self, volume: float) -> None:
+        volume = min(1.0, max(0.0, volume)) if math.isfinite(volume) else 1.0
+        self._volume = QAudio.convertVolume(
+            volume,
+            QAudio.VolumeScale.LogarithmicVolumeScale,
+            QAudio.VolumeScale.LinearVolumeScale,
+        )
+        if self._audio is not None:
+            self._audio.setVolume(self._volume)
 
     def stop(self):
         self._buffer.clear()
@@ -133,6 +145,7 @@ class KokoroTTS(QObject):
         device.setData(pcm)
         device.open(QIODevice.OpenModeFlag.ReadOnly)
         audio = QAudioSink(audio_format, self)
+        audio.setVolume(self._volume)
         self._device, self._audio = device, audio
         audio.stateChanged.connect(lambda state: self._audio_state(audio, state))
         audio.start(device)

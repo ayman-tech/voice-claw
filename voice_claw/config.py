@@ -39,6 +39,7 @@ class AppConfig:
     stt_compute_type: str = "int8"
     stt_silence_duration: float = 0.8
     stt_initial_prompt: str = "Donna"
+    speech_volume: float = 1.0
     wake_word_enabled: bool = True
     wake_word_model_path: str = "models/wake/hey_donna.onnx"
     wake_word_sensitivity: float = 0.5
@@ -144,8 +145,8 @@ def save_config(config: AppConfig, path: Path | None = None) -> Path:
     return target
 
 
-def save_wake_word_sensitivity(threshold: float) -> None:
-    """Save just the detector threshold without persisting environment overrides."""
+def save_voice_settings(updates: dict[str, float]) -> None:
+    """Save edited preferences without persisting environment overrides."""
     target = config_path()
     try:
         settings = json.loads(target.read_text(encoding="utf-8"))
@@ -153,7 +154,7 @@ def save_wake_word_sensitivity(threshold: float) -> None:
         settings = {"device_id": str(uuid.uuid4())}
     if not isinstance(settings, dict):
         raise ValueError("Settings must be a JSON object.")
-    settings["wake_word_sensitivity"] = threshold
+    settings.update(updates)
     target.parent.mkdir(parents=True, exist_ok=True)
     file = tempfile.NamedTemporaryFile(dir=target.parent, mode="w", encoding="utf-8", delete=False)
     temp_path = Path(file.name)

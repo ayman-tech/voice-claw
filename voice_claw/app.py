@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from .config import WAKE_SENSITIVITY_ENV, load_config, load_dotenv, save_wake_word_sensitivity
+from .config import WAKE_SENSITIVITY_ENV, load_config, load_dotenv, save_voice_settings
 from .app_logging import setup_logging
 from .openclaw_client import ENGLISH_ONLY_PREFIX, ChatFrame, GatewayRequestError, OpenClawClient, extract_text
 from .gateway_credentials import load_gateway_token, save_gateway_token
@@ -297,6 +297,7 @@ def run() -> int:
                 jessica_path(), self._jessica_failed, self.bridge.tts_audio_done.emit,
                 self._jessica_ready, self,
             )
+            self.tts.set_volume(self.config.speech_volume)
             self.activity_overlay = ActivityOverlay()
             self.stt = STTService(self.config, self.bridge.error.emit)
             self.cues = CuePlayer(self)
@@ -494,6 +495,7 @@ def run() -> int:
 
         def _sync_config_from_fields(self) -> None:
             self.config = load_config()
+            self.tts.set_volume(self.config.speech_volume)
             self._sync_fields_from_config()
 
         def _open_settings(self) -> None:
@@ -506,26 +508,40 @@ def run() -> int:
             layout.setContentsMargins(22, 20, 22, 18)
             layout.setSpacing(10)
 
-            heading = QLabel("Wake word sensitivity")
-            heading.setObjectName("settings_heading")
-            value = QLabel()
-            header = QHBoxLayout()
-            header.addWidget(heading, stretch=1)
-            header.addWidget(value)
-            layout.addLayout(header)
+            def add_slider(label: str, initial: int, minimum: int, maximum: int) -> QSlider:
+                heading = QLabel(label)
+                heading.setObjectName("settings_heading")
+                value = QLabel()
+                header = QHBoxLayout()
+                header.addWidget(heading, stretch=1)
+                header.addWidget(value)
+                layout.addLayout(header)
 
-            slider = QSlider(Qt.Orientation.Horizontal)
-            slider.setAccessibleName(heading.text())
-            slider.setRange(1, 99)
-            slider.setPageStep(10)
+                slider = QSlider(Qt.Orientation.Horizontal)
+                slider.setAccessibleName(label)
+                slider.setRange(minimum, maximum)
+                slider.setPageStep(10)
+                slider.setValue(initial)
+                value.setText(f"{slider.value()}%")
+                slider.valueChanged.connect(lambda percent: value.setText(f"{percent}%"))
+                layout.addWidget(slider)
+                return slider
+
+            volume = config.speech_volume
+            volume_slider = add_slider(
+                "Speaking volume", round(100 * volume) if math.isfinite(volume) else 100, 0, 100
+            )
+            initial_volume = volume_slider.value()
+            layout.addSpacing(10)
+
             # The detector compares confidence against a threshold, so a lower
             # threshold corresponds to higher sensitivity in the interface.
             threshold = config.wake_word_sensitivity
-            slider.setValue(round(100 * (1 - threshold)) if math.isfinite(threshold) else 50)
-            initial = slider.value()
-            value.setText(f"{initial}%")
-            slider.setEnabled(not overridden)
-            layout.addWidget(slider)
+            wake_slider = add_slider(
+                "Wake word sensitivity", round(100 * (1 - threshold)) if math.isfinite(threshold) else 50, 1, 99
+            )
+            initial_wake = wake_slider.value()
+            wake_slider.setEnabled(not overridden)
 
             labels = QHBoxLayout()
             fewer = QLabel("Fewer false wakes")
@@ -546,32 +562,39 @@ def run() -> int:
             layout.addWidget(hint)
             layout.addSpacing(4)
 
-            buttons = QDialogButtonBox(
-                QDialogButtonBox.StandardButton.Close if overridden else
-                QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Save
-            )
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Save)
             layout.addWidget(buttons)
             buttons.rejected.connect(dialog.reject)
+            save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
+            save_button.setEnabled(False)
 
-            if not overridden:
-                save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
-                save_button.setEnabled(False)
+            def changes() -> dict[str, float]:
+                updates = {}
+                if volume_slider.value() != initial_volume:
+                    updates["speech_volume"] = volume_slider.value() / 100
+                if not overridden and wake_slider.value() != initial_wake:
+                    updates["wake_word_sensitivity"] = (100 - wake_slider.value()) / 100
+                return updates
 
-                def update_value(sensitivity: int) -> None:
-                    value.setText(f"{sensitivity}%")
-                    save_button.setEnabled(sensitivity != initial)
+            def update_save_button(_value: int) -> None:
+                save_button.setEnabled(bool(changes()))
 
-                def save() -> None:
-                    try:
-                        save_wake_word_sensitivity((100 - slider.value()) / 100)
-                    except (OSError, ValueError):
-                        LOGGER.exception("Could not save wake word sensitivity")
-                        QMessageBox.warning(dialog, "Could not save settings", "Donna could not write its settings file.")
-                        return
-                    dialog.accept()
+            def save() -> None:
+                updates = changes()
+                try:
+                    save_voice_settings(updates)
+                except (OSError, ValueError):
+                    LOGGER.exception("Could not save voice settings")
+                    QMessageBox.warning(dialog, "Could not save settings", "Donna could not write its settings file.")
+                    return
+                if "speech_volume" in updates:
+                    self.config = replace(self.config, speech_volume=updates["speech_volume"])
+                    self.tts.set_volume(self.config.speech_volume)
+                dialog.accept()
 
-                slider.valueChanged.connect(update_value)
-                buttons.accepted.connect(save)
+            volume_slider.valueChanged.connect(update_save_button)
+            wake_slider.valueChanged.connect(update_save_button)
+            buttons.accepted.connect(save)
             dialog.exec()
             dialog.deleteLater()
 
