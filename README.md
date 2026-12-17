@@ -57,19 +57,12 @@ Start OpenClaw separately:
 openclaw gateway
 ```
 
-Optionally set the Gateway token through the environment:
-
-```powershell
-cd voice-claw
-Copy-Item .env.example .env # windows
-cp .env.example .env # linux or macOS
-```
-
-Edit .env and set CLAW_TOKEN. The app reads .env automatically.
-
 ```powershell
 make run
 ```
+
+Click **Connect**. If OpenClaw requires a token, Donna prompts for it and
+remembers it after a successful connection.
 
 ## Wake word ("Hey Donna")
 
@@ -118,9 +111,9 @@ separate virtual environment under `build/macos-release`.
 
 When running from a checkout, Donna automatically downloads the Jessica assets
 (136 MiB) on first launch and caches them for offline use. On a standalone
-install, Gateway settings can be supplied in
+install, advanced Gateway settings can be supplied in
 `~/Library/Application Support/OpenClaw Voice/settings.json` with
-`gateway_url`, `auth_token`, and `session_key` as needed.
+`gateway_url` and `session_key` as needed.
 
 For a public release, set `VOICECLAW_SIGNING_IDENTITY` to the Developer ID
 Application identity and `VOICECLAW_NOTARY_PROFILE` to the configured
@@ -145,45 +138,19 @@ You can open it from Finder, or copy it to `/Applications`. The app bundle launc
 
 On first launch, macOS may ask for microphone permission. To use the global `Ctrl+Shift+Z` hotkey, also allow VoiceClaw in **System Settings > Privacy & Security > Accessibility**. Clicking **Speak** works without Accessibility permission.
 
-## Getting The Gateway Token
+## Getting the Gateway token
 
-OpenClaw usually stores the Gateway token in `~/.openclaw/openclaw.json` under `gateway.auth.token`.
+On the machine running OpenClaw, run:
 
-Fastest option:
-
-```powershell
-openclaw dashboard
+```sh
+openclaw gateway auth-token --show
 ```
 
-If you do not have a token yet, generate one:
-
-```powershell
-openclaw doctor --generate-gateway-token
-```
-
-Then restart or let the Gateway reload, and paste the token into this app's `Token` field.
-
-Alternatively, set `CLAW_TOKEN` in your shell or `.env`. The app uses `CLAW_TOKEN` automatically and it takes precedence over any token saved through the UI.
-
-You can also inspect the config manually:
-
-```powershell
-Get-Content $HOME\.openclaw\openclaw.json # windows
-cat ~\.openclaw\openclaw.json # linux or macOS
-```
-
-Look for:
-
-```json
-{
-  "gateway": {
-    "auth": {
-      "mode": "token",
-      "token": "paste-this-value-into-the-app"
-    }
-  }
-}
-```
+Paste the output into Donna's **OpenClaw Gateway Token** dialog and click
+**Connect**. On macOS, Donna remembers accepted tokens in Keychain, separately
+for each Gateway address. Configured `VOICECLAW_TOKEN` values and existing
+`auth_token` settings can still supply the token for addresses missing a
+saved credential.
 
 ## How To Use
 

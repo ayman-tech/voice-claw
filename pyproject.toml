@@ -9,6 +9,7 @@ dependencies = [
     "RealtimeSTT[faster-whisper]>=0.3",
     "openwakeword>=0.6",
     "kokoro-onnx==0.6.1",
+    "keyring>=25.7,<26",
     "platformdirs>=4.2",
     "websockets>=14",
     "keyboard>=0.13",

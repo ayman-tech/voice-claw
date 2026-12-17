@@ -13,7 +13,8 @@ import time
 
 from .config import load_config, load_dotenv
 from .app_logging import setup_logging
-from .openclaw_client import ENGLISH_ONLY_PREFIX, ChatFrame, OpenClawClient, extract_text
+from .openclaw_client import ENGLISH_ONLY_PREFIX, ChatFrame, GatewayRequestError, OpenClawClient, extract_text
+from .gateway_credentials import load_gateway_token, save_gateway_token
 from .assistant_text import AssistantTextTracker
 from .voice import STTService
 from .cues import CuePlayer
@@ -123,7 +124,9 @@ def run() -> int:
     from PySide6.QtWidgets import (
         QApplication,
         QHBoxLayout,
+        QInputDialog,
         QLabel,
+        QLineEdit,
         QMainWindow,
         QMessageBox,
         QProgressBar,
@@ -277,6 +280,8 @@ def run() -> int:
             self.runner = AsyncRunner()
             self.bridge = UiBridge()
             self.client: OpenClawClient | None = None
+            self._connect_future: Future | None = None
+            self._token_to_save: str | None = None
             self._voice_cancel = None
             self._repair_jessica = False
             self.tts = KokoroTTS(
@@ -284,7 +289,7 @@ def run() -> int:
                 self._jessica_ready, self,
             )
             self.activity_overlay = ActivityOverlay()
-            self.stt = STTService(self.config, self.show_error)
+            self.stt = STTService(self.config, self.bridge.error.emit)
             self.cues = CuePlayer(self)
             self._cue_generation = 0
             self.pending_assistant_text = ""
@@ -325,7 +330,7 @@ def run() -> int:
             self.bridge.sent.connect(self._after_send)
             self.bridge.aborted.connect(self._after_abort)
             self.bridge.delta.connect(self.handle_delta)
-            self.bridge.error.connect(self.show_error)
+            self.bridge.error.connect(self.show_error, Qt.ConnectionType.QueuedConnection)
             self.bridge.user_text.connect(self.send_user_text)
             self.bridge.stt_ready.connect(self._on_stt_ready)
             self.bridge.stt_wake.connect(self._on_stt_ready)
@@ -459,12 +464,11 @@ def run() -> int:
                 self._set_ready()  # silent: no "say that again" cue
 
         def _sync_fields_from_config(self) -> None:
-            token_state = "token set" if self.config.auth_token else "token missing"
             session = self._transcript_session[1] if self._transcript_session else self.config.active_session_key()
             self.summary = (
                 f"{self.config.gateway_url} | session {session} | "
                 f"STT {self.config.stt_model}/{self.config.stt_device} | "
-                f"TTS Jessica | {token_state}"
+                "TTS Jessica"
             )
             self._title_label.setToolTip(self.summary)
 
@@ -491,7 +495,7 @@ def run() -> int:
             if any(getattr(old, f) != getattr(self.config, f) for f in stt_fields):
                 # Keep the loaded recorder across reconnects unless its settings changed.
                 self.stt.shutdown()
-                self.stt = STTService(self.config, self.show_error)
+                self.stt = STTService(self.config, self.bridge.error.emit)
             self.set_status("Settings loaded")
 
         def _voice_message(self, message):
@@ -577,25 +581,46 @@ def run() -> int:
             else:
                 self.disconnect_gateway()
 
-        def connect_gateway(self) -> None:
+        def connect_gateway(self, *, retry_token: str | None = None) -> None:
             self.save_settings()
             session = self.config.active_session_key()
             self._show_session(self.config.gateway_url, session)
             self.connect_button.setEnabled(False)
             self.set_status("Connecting...")
             self._close_client()
+            token = retry_token or load_gateway_token(self.config.gateway_url) or self.config.auth_token
+            self._token_to_save = retry_token
             self.client = OpenClawClient(
-                replace(self.config, session_key=session),
+                replace(
+                    self.config, session_key=session, auth_token=token,
+                    auth_password="" if retry_token else self.config.auth_password,
+                ),
                 on_chat=self.bridge.delta.emit,
                 on_run_ended=self.bridge.run_ended.emit,
                 on_disconnect=self.bridge.gateway_disconnected.emit,
             )
             future = self.runner.submit(self.client.connect())
+            self._connect_future = future
             future.add_done_callback(self.bridge.connected.emit)
 
         def _after_connect(self, future: Future) -> None:
+            if future is not self._connect_future or self.client is None:
+                return
+            self._connect_future = None
+            token_to_save, self._token_to_save = self._token_to_save, None
+            client = self.client
             try:
                 future.result()
+            except GatewayRequestError as exc:
+                self._reset_to_disconnected()
+                if exc.detail_code in ("AUTH_TOKEN_MISSING", "AUTH_TOKEN_MISMATCH") or (
+                    exc.detail_code == "DEVICE_IDENTITY_REQUIRED"
+                    and not (client.config.auth_token or client.config.auth_password)
+                ):
+                    self._prompt_gateway_token(invalid=bool(client.config.auth_token))
+                else:
+                    self.show_error(f"Gateway connection failed: {exc}")
+                return
             except Exception as exc:
                 LOGGER.exception("Gateway connection failed")
                 self._reset_to_disconnected()
@@ -605,6 +630,8 @@ def run() -> int:
             self.connect_button.setEnabled(True)
             self._set_turn_state("ready")
             self.set_status(self._ready_text())
+            if token_to_save and not save_gateway_token(client.config.gateway_url, token_to_save):
+                self.set_status("Connected. The token could not be saved to the credential store.")
             self.load_history()
             self.stt.start(
                 on_text=self.bridge.user_text.emit,
@@ -612,8 +639,18 @@ def run() -> int:
                 on_wake=self.bridge.stt_wake.emit,
                 on_followup_end=self.bridge.stt_followup_end.emit,
             )
-            self.stt.prewarm()
             self.stt.resume()
+
+        def _prompt_gateway_token(self, *, invalid: bool) -> None:
+            dialog = QInputDialog(self)
+            dialog.setWindowTitle("OpenClaw Gateway Token")
+            message = "The Gateway rejected the token." if invalid else "The Gateway requires a token."
+            dialog.setLabelText(f"{message}\nPaste your OpenClaw Gateway token to connect.")
+            dialog.setTextEchoMode(QLineEdit.EchoMode.Password)
+            dialog.setOkButtonText("Connect")
+            if dialog.exec() and (token := dialog.textValue().strip()):
+                self.connect_gateway(retry_token=token)
+            dialog.deleteLater()
 
         def disconnect_gateway(self) -> None:
             previous_state = self._turn_state
@@ -892,6 +929,8 @@ def run() -> int:
             # Close the websocket so a dropped or replaced client stops delivering events;
             # otherwise every reconnect leaves another live client and replies get doubled.
             client, self.client = self.client, None
+            self._connect_future = None
+            self._token_to_save = None
             self._history_future = None
             if client is not None:
                 self.runner.submit(client.close())

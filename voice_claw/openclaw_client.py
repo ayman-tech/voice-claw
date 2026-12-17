@@ -20,6 +20,16 @@ LOGGER = logging.getLogger(__name__)
 PROTOCOL_VERSION = 4
 
 
+class GatewayRequestError(RuntimeError):
+    """A rejection sent by the Gateway, with its documented detail code."""
+
+    def __init__(self, error: Any):
+        details = error.get("details") if isinstance(error, dict) else None
+        self.detail_code = details.get("code") if isinstance(details, dict) else None
+        message = error.get("message") if isinstance(error, dict) else error
+        super().__init__(str(message or "Gateway rejected the request"))
+
+
 # Without this capability the Gateway also streams every assistant text twice more to us as
 # `agent` events (items). We only consume `chat` events, so ask it not to send those.
 CAP_CHAT_ONLY_ASSISTANT_TEXT = "chat-only-assistant-text"
@@ -425,8 +435,9 @@ class OpenClawClient:
     def _response_or_raise(self, message: JsonObject) -> JsonObject:
         error = message.get("error")
         if error or message.get("ok") is False:
-            LOGGER.error("Gateway error response for id=%s: %s", message.get("id"), error or message)
-            raise RuntimeError(str(error or message))
+            rejection = GatewayRequestError(error)
+            LOGGER.error("Gateway error response for id=%s: %s", message.get("id"), rejection.detail_code or rejection)
+            raise rejection
         LOGGER.info("Gateway response ok: id=%s", message.get("id"))
         return message
 

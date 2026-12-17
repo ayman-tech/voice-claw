@@ -114,9 +114,6 @@ class STTService:
         LOGGER.warning("Wake word model not found at %s — push-to-talk only", path)
         return ""
 
-    def prewarm(self) -> None:
-        threading.Thread(target=self._get_recorder, daemon=True, name="stt-warmup").start()
-
     def _get_recorder(self) -> object | None:
         with self._recorder_lock:
             if self._recorder is not None or self._shutdown.is_set():
@@ -166,6 +163,7 @@ class STTService:
                     "compute_type": self.config.stt_compute_type,
                     "post_speech_silence_duration": self.config.stt_silence_duration,
                     "spinner": False,  # set to true when using console
+                    "no_log_file": True,  # Donna already owns logging, including from Finder.
                     "on_recording_stop": on_recording_stop,
                 }
                 if self.config.stt_initial_prompt:
