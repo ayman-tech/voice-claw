@@ -32,11 +32,11 @@ curl -fsSL --retry 2 "https://raw.githubusercontent.com/hexgrad/kokoro/main/LICE
 "$PYTHON" -c 'from openwakeword.utils import download_models; download_models()'
 
 ICONSET="$STAGING/Donna.iconset"
+ICON_PNG="$PWD/assets/donna-icon.png"
 mkdir -p "$ICONSET"
-sips -s format png "$PWD/assets/voice-claw.ico" --out "$STAGING/Donna.png" >/dev/null
 for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" "$STAGING/Donna.png" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
-  sips -z "$((size * 2))" "$((size * 2))" "$STAGING/Donna.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+  sips -z "$size" "$size" "$ICON_PNG" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+  sips -z "$((size * 2))" "$((size * 2))" "$ICON_PNG" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$STAGING/Donna.icns"
 
@@ -52,7 +52,7 @@ fi
   --paths "$PWD" --distpath "$PWD/dist/release" \
   --icon "$STAGING/Donna.icns" \
   --add-data "$PWD/assets/melanie11/playback:assets/melanie11/playback" \
-  --add-data "$PWD/assets/voice-claw.ico:assets" \
+  --add-data "$ICON_PNG:assets" \
   --add-data "$PWD/models/wake/hey_donna.onnx:models/wake" \
   --add-data "$VOICE:jessica_voice" \
   --collect-data openwakeword --hidden-import openwakeword.model \

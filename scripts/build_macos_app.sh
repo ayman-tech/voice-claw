@@ -11,10 +11,10 @@ MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 EXECUTABLE="$MACOS_DIR/$APP_NAME"
 ICONSET_DIR="$ROOT_DIR/dist/$APP_NAME.iconset"
-ICON_PNG="$ROOT_DIR/dist/$APP_NAME-icon.png"
+ICON_PNG="$ROOT_DIR/assets/donna-icon.png"
 ICON_ICNS="$RESOURCES_DIR/$APP_NAME.icns"
 
-rm -rf "$APP_DIR" "$ICONSET_DIR" "$ICON_PNG"
+rm -rf "$APP_DIR" "$ICONSET_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$ICONSET_DIR"
 
 cat > "$CONTENTS_DIR/Info.plist" <<PLIST
@@ -75,14 +75,13 @@ exec "\$PROJECT_DIR/.venv/bin/python" "\$PROJECT_DIR/main.pyw"
 LAUNCHER
 chmod +x "$EXECUTABLE"
 
-if [[ -f "$ROOT_DIR/assets/voice-claw.ico" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
-  sips -s format png "$ROOT_DIR/assets/voice-claw.ico" --out "$ICON_PNG" >/dev/null
+if [[ -f "$ICON_PNG" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
   for size in 16 32 128 256 512; do
     sips -z "$size" "$size" "$ICON_PNG" --out "$ICONSET_DIR/icon_${size}x${size}.png" >/dev/null
     sips -z "$((size * 2))" "$((size * 2))" "$ICON_PNG" --out "$ICONSET_DIR/icon_${size}x${size}@2x.png" >/dev/null
   done
   iconutil -c icns "$ICONSET_DIR" -o "$ICON_ICNS"
-  rm -rf "$ICONSET_DIR" "$ICON_PNG"
+  rm -rf "$ICONSET_DIR"
 fi
 
 echo "Created $APP_DIR"

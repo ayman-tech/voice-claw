@@ -598,20 +598,6 @@ def run() -> int:
             dialog.exec()
             dialog.deleteLater()
 
-        def save_settings(self) -> None:
-            old = self.config
-            self._sync_config_from_fields()
-            stt_fields = (
-                "stt_model", "stt_device", "stt_compute_type", "stt_silence_duration",
-                "stt_initial_prompt", "wake_word_enabled", "wake_word_model_path",
-                "wake_word_sensitivity",
-            )
-            if any(getattr(old, f) != getattr(self.config, f) for f in stt_fields):
-                # Keep the loaded recorder across reconnects unless its settings changed.
-                self.stt.shutdown()
-                self.stt = STTService(self.config, self.bridge.error.emit)
-            self.set_status("Settings loaded")
-
         def _voice_message(self, message):
             self.voice_status.setText(message)
             self.voice_status.setVisible(bool(message))
@@ -696,7 +682,7 @@ def run() -> int:
                 self.disconnect_gateway()
 
         def connect_gateway(self, *, retry_token: str | None = None) -> None:
-            self.save_settings()
+            self._sync_config_from_fields()
             session = self.config.active_session_key()
             self._show_session(self.config.gateway_url, session)
             self.connect_button.setEnabled(False)
@@ -747,6 +733,7 @@ def run() -> int:
             if token_to_save and not save_gateway_token(client.config.gateway_url, token_to_save):
                 self._voice_message("Connected. The token could not be saved to the credential store.")
             self.load_history()
+            self.stt = STTService(self.config, self.bridge.error.emit)
             self.stt.start(
                 on_text=self.bridge.user_text.emit,
                 on_idle=self.bridge.stt_done.emit,
@@ -775,10 +762,10 @@ def run() -> int:
             self._stop_cues()
             self._cancel_reply()
             self.tts.stop()
-            self.stt.pause()
             self.connect_button.setEnabled(False)
             self._set_turn_state("disconnected")
             self.set_status("Disconnecting…")
+            self.stt.shutdown()
             if previous_state == "stopping":
                 return  # The abort already in flight will finish disconnecting the window.
             if self.client and previous_state in ("thinking", "speaking"):
@@ -941,8 +928,7 @@ def run() -> int:
             self.stt.trigger_manual()
 
         def send_user_text(self, text: str) -> None:
-            if not self.client:
-                self.show_error("Connect to OpenClaw Gateway before speaking.")
+            if self._turn_state != "listening" or not self.client or not self.client.connected:
                 return
             self.stt.pause()
             self.tts.stop()  # a new turn supersedes anything still queued or playing from the last one
@@ -1057,7 +1043,7 @@ def run() -> int:
             self._stop_cues()
             self._cancel_reply()
             self.tts.stop()
-            self.stt.pause()
+            self.stt.shutdown()
             self._close_client()
             self._set_turn_state("disconnected")
             self.connect_button.setText("Connect")
@@ -1153,7 +1139,7 @@ def run() -> int:
 
     app = QApplication(sys.argv)
     app.setStyleSheet(_DARK_STYLESHEET)
-    _icon_path = Path(__file__).parent.parent / "assets" / "voice-claw.ico"
+    _icon_path = Path(__file__).parent.parent / "assets" / "donna-icon.png"
     if _icon_path.exists():
         app.setWindowIcon(QIcon(str(_icon_path)))
     window = MainWindow()

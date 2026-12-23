@@ -76,8 +76,8 @@ class SentenceBuffer:
 class STTService:
     """Persistent speech recorder with optional "Hey Donna" wake word.
 
-    One AudioToTextRecorder is built once (Whisper model + wake word model load
-    a single time) and reused for every turn. With a wake word model configured
+    One AudioToTextRecorder is created per connection and reused for every turn.
+    With a wake word model configured
     the recorder listens for it continuously; `trigger_manual` bypasses it for
     the Speak button and the global hotkey. Without a wake word model the recorder
     only listens after `trigger_manual`.
@@ -338,3 +338,14 @@ class STTService:
                 LOGGER.warning("STT shutdown failed: %s", exc)
         except Exception as exc:  # pragma: no cover - backend cleanup
             LOGGER.warning("STT shutdown failed: %s", exc)
+        finally:
+            # RealtimeSTT skips joining its reader if set_microphone(False)
+            # was called, even though the worker still owns the input stream.
+            reader = getattr(recorder, "reader_process", None)
+            if reader is not None and reader.is_alive():
+                reader.join(timeout=2)
+                if reader.is_alive() and hasattr(reader, "terminate"):
+                    reader.terminate()
+                    reader.join(timeout=2)
+                if reader.is_alive():
+                    LOGGER.warning("The microphone reader did not exit during STT shutdown")
