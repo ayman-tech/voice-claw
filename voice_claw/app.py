@@ -9,6 +9,7 @@ from dataclasses import replace
 import logging
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -27,6 +28,10 @@ from .voice_assets import DOWNLOAD_BYTES, bundled_jessica_path, download_jessica
 
 LOGGER = logging.getLogger(__name__)
 
+# The Gateway may pass through internal citation IDs without source metadata.
+_CITATION_MARKER = re.compile(r"\ue200cite(?=\ue202|\ue201|$)[^\ue200\ue201\r\n]*(?:\ue201|$)")
+_PARTIAL_CITATION_MARKER = re.compile(r"\ue200(?:c(?:i(?:t)?)?)?$")
+_MARKDOWN_IMAGE = re.compile(r"<img\b[^>]*>")
 
 class AsyncRunner:
     def __init__(self) -> None:
@@ -82,6 +87,18 @@ QPushButton:pressed { background-color: #111e36; }
 QPushButton:disabled { color: #2a3a50; background-color: #0e1626; border-color: #141e30; }
 QPushButton#settings_button { min-width: 0; background-color: transparent; }
 QPushButton#settings_button:hover { background-color: #243860; }
+QPushButton#mic_button {
+    background-color: #29213f;
+    border: 1px solid #554474;
+    border-radius: 28px;
+    min-width: 54px;
+    padding: 0;
+}
+QPushButton#mic_button:hover { background-color: #382950; border-color: #8266ac; }
+QPushButton#mic_button:pressed { background-color: #221932; }
+QPushButton#mic_button:focus { border-color: #bf92ff; }
+QPushButton#mic_button:disabled { background-color: #131320; border-color: #26243a; }
+QPushButton#mic_button[listening="true"] { background-color: #122822; border-color: #346854; }
 QLabel#settings_heading { color: #d0d0f0; font-size: 16px; font-weight: 600; }
 QLabel#settings_hint { color: #a3a6bc; font-size: 13px; }
 QScrollArea#chat, QScrollArea#chat > QWidget {
@@ -125,8 +142,8 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 
 
 def run() -> int:
-    from PySide6.QtCore import QObject, QTimer, Qt, Signal
-    from PySide6.QtGui import QIcon
+    from PySide6.QtCore import QObject, QRectF, QTimer, Qt, QUrl, Signal
+    from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPen, QTextDocument
     from PySide6.QtWidgets import (
         QApplication,
         QDialog,
@@ -234,10 +251,34 @@ def run() -> int:
             if self._assistant_label is None:
                 self.start_assistant()
             self._assistant_text += text
-            self._assistant_label.setText(self._assistant_text)
+            self._set_assistant_text(self._assistant_label, self._assistant_text)
+
+        def _set_assistant_text(self, label: QLabel, text: str) -> None:
+            text = _PARTIAL_CITATION_MARKER.sub("", _CITATION_MARKER.sub("", text))
+            document = QTextDocument()
+            label.ensurePolished()
+            document.setDefaultFont(label.font())
+            features = QTextDocument.MarkdownFeature
+            document.setMarkdown(text, features.MarkdownDialectGitHub | features.MarkdownNoHTML)
+            # Remove image resources before the label lays out Gateway-provided content.
+            markup = _MARKDOWN_IMAGE.sub("", document.toHtml())
+            label.setText(markup.replace("color:#0000ff", "color:#bf92ff"))
+
+        def _open_assistant_link(self, target: str) -> None:
+            url = QUrl(target)
+            if url.isValid() and url.scheme() in ("https", "http") and url.host():
+                QDesktopServices.openUrl(url)
 
         def _add_message(self, role: str, text: str) -> QLabel:
             label = self._make_label(f"bubble_{role}", text)
+            if role == "assistant":
+                label.setTextFormat(Qt.TextFormat.RichText)
+                label.setTextInteractionFlags(
+                    label.textInteractionFlags() | Qt.TextInteractionFlag.LinksAccessibleByMouse
+                    | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
+                )
+                label.linkActivated.connect(self._open_assistant_link)
+                self._set_assistant_text(label, text)
             row = self._make_row(label, role)
             index = self._vbox.count() - int(self._activity_row is not None)
             self._vbox.insertWidget(index, row)
@@ -280,6 +321,48 @@ def run() -> int:
             if self._follow_latest and not self.verticalScrollBar().isSliderDown():
                 self.verticalScrollBar().setValue(maximum)
 
+    class MicButton(QPushButton):
+        def __init__(self) -> None:
+            super().__init__()
+            self.setObjectName("mic_button")
+            self.setFixedSize(56, 56)
+            self.set_turn_state("disconnected")
+
+        def set_turn_state(self, state: str) -> None:
+            self._stop = state in ("thinking", "speaking", "stopping")
+            listening = state == "listening"
+            self.setEnabled(state in ("ready", "thinking", "speaking"))
+            label = "Listening" if listening else "Speak"
+            if self._stop:
+                label = "Interrupt and speak"
+            self.setAccessibleName(label)
+            self.setToolTip(label)
+            if self.property("listening") != listening:
+                self.setProperty("listening", listening)
+                self.style().unpolish(self)
+                self.style().polish(self)
+            self.update()
+
+        def paintEvent(self, event) -> None:
+            super().paintEvent(event)
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.translate(self.width() / 2, self.height() / 2)
+            color = QColor("#e4d6ff" if self.isEnabled() else "#77738c")
+            if self.property("listening"):
+                color = QColor("#4ae4b2")
+            if self._stop:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(color)
+                painter.drawRoundedRect(QRectF(-7, -7, 14, 14), 2, 2)
+            else:
+                pen = QPen(color, 2)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                painter.setPen(pen)
+                painter.drawRoundedRect(QRectF(-3.5, -10, 7, 13), 3.5, 3.5)
+                painter.drawArc(QRectF(-7, -7, 14, 14), 0, -180 * 16)
+                painter.drawLine(0, 7, 0, 11)
+
     # ------------------------------------------------------------- window ----
 
     class MainWindow(QMainWindow):
@@ -290,6 +373,7 @@ def run() -> int:
             self.bridge = UiBridge()
             self.client: OpenClawClient | None = None
             self._connect_future: Future | None = None
+            self._abort_future: Future | None = None
             self._token_to_save: str | None = None
             self._voice_cancel = None
             self._repair_jessica = False
@@ -404,17 +488,15 @@ def run() -> int:
             self.chat = ChatWidget()
             layout.addWidget(self.chat, stretch=1)
 
-            footer = QHBoxLayout()
             self.status = QLabel("Disconnected")
             self.status.setObjectName("status_label")
+            self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.status.setWordWrap(True)
-            footer.addWidget(self.status, stretch=1)
+            layout.addWidget(self.status)
 
-            self.speak_button = QPushButton("Speak")
-            self.speak_button.setEnabled(False)
-            self.speak_button.clicked.connect(self._on_speak_clicked)
-            footer.addWidget(self.speak_button)
-            layout.addLayout(footer)
+            self.mic_button = MicButton()
+            self.mic_button.clicked.connect(self._on_mic_clicked)
+            layout.addWidget(self.mic_button, alignment=Qt.AlignmentFlag.AlignHCenter)
 
             self.summary = ""
             self.connect_button.clicked.connect(self._on_connect_button)
@@ -424,24 +506,18 @@ def run() -> int:
             self._turn_state = state
             self.activity_overlay.set_state(state)
             self.chat.set_activity({"listening": "Listening…", "thinking": "Thinking…"}.get(state))
-            self.speak_button.setText("Stop" if state in ("thinking", "speaking", "stopping") else "Speak")
-            self.speak_button.setEnabled(state in ("ready", "thinking", "speaking"))
+            self.mic_button.set_turn_state(state)
 
-        def _on_speak_clicked(self) -> None:
+        def _on_mic_clicked(self) -> None:
             if self._turn_state == "ready":
                 self.start_transcription()
             elif self._turn_state in ("thinking", "speaking"):
-                self.stop_current()
-
-        def _ready_text(self) -> str:
-            if self.stt.wake_enabled:
-                return "Ready — say 'Hey Donna' or click Speak"
-            return "Ready — click Speak"
+                self._interrupt_reply()
 
         def _set_ready(self) -> None:
             self._stop_cues()
             self._set_turn_state("ready")
-            self.set_status(self._ready_text())
+            self.set_status("")
             self.stt.resume()
 
         def _on_stt_done(self) -> None:
@@ -769,8 +845,7 @@ def run() -> int:
             if previous_state == "stopping":
                 return  # The abort already in flight will finish disconnecting the window.
             if self.client and previous_state in ("thinking", "speaking"):
-                future = self.runner.submit(self.client.abort())
-                future.add_done_callback(self.bridge.aborted.emit)
+                self._abort_reply()
             else:
                 self._reset_to_disconnected()
 
@@ -918,6 +993,9 @@ def run() -> int:
             if not self.client or not self.client.connected or self._turn_state != "ready":
                 return
             self.tts.stop()
+            self._listen_for_turn()
+
+        def _listen_for_turn(self) -> None:
             self.stt.pause()
             self._set_turn_state("listening")
             self.chat.scroll_to_latest()
@@ -1013,15 +1091,23 @@ def run() -> int:
             LOGGER.info("Flushing TTS after assistant stream idle")
             self.tts.speak_delta("", final=True)
 
-        def stop_current(self) -> None:
+        def _interrupt_reply(self) -> None:
+            if not self.client or not self.client.connected:
+                return
             self._stop_cues()
             self._cancel_reply()
             self.tts.stop()
-            if self.client:
-                future = self.runner.submit(self.client.abort())
-                future.add_done_callback(self.bridge.aborted.emit)
+            if self._run_done:
+                self._listen_for_turn()
+                return
             self._set_turn_state("stopping")
             self.set_status("Stopping…")
+            self._abort_reply()
+
+        def _abort_reply(self) -> None:
+            future = self.runner.submit(self.client.abort())
+            self._abort_future = future
+            future.add_done_callback(self.bridge.aborted.emit)
 
         def _cancel_reply(self) -> None:
             self._discard_reply = True
@@ -1034,6 +1120,7 @@ def run() -> int:
             # otherwise every reconnect leaves another live client and replies get doubled.
             client, self.client = self.client, None
             self._connect_future = None
+            self._abort_future = None
             self._token_to_save = None
             self._history_future = None
             if client is not None:
@@ -1060,6 +1147,9 @@ def run() -> int:
             self.set_status(f"Connection lost — click Connect to reconnect")
 
         def _after_abort(self, future: Future) -> None:
+            if future is not self._abort_future:
+                return
+            self._abort_future = None
             disconnecting = self.connect_button.text() == "Disconnect" and not self.connect_button.isEnabled()
             try:
                 future.result()
@@ -1070,11 +1160,12 @@ def run() -> int:
                 return
             if disconnecting:
                 self._reset_to_disconnected()
-            else:
-                self._set_ready()
+            elif self._turn_state == "stopping" and self.client and self.client.connected:
+                self._listen_for_turn()
 
         def set_status(self, text: str) -> None:
             self.status.setText(text)
+            self.status.setVisible(bool(text))
 
         def show_error(self, message: str) -> None:
             LOGGER.error(message)
