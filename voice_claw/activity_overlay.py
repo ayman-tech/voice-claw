@@ -7,13 +7,14 @@ from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen, QRad
 from PySide6.QtWidgets import QWidget
 
 
-class ActivityOverlay(QWidget):
-    _COLORS = {
-        "listening": "#4ae4b2",
-        "thinking": "#ffbe58",
-        "speaking": "#bf92ff",
-    }
+VOICE_STATE_COLORS = {
+    "listening": "#4ae4b2",
+    "thinking": "#ffbe58",
+    "speaking": "#bf92ff",
+}
 
+
+class ActivityOverlay(QWidget):
     def __init__(self):
         flags = (
             Qt.WindowType.Tool
@@ -36,7 +37,7 @@ class ActivityOverlay(QWidget):
 
     def set_state(self, state):
         self._state = state
-        if state not in self._COLORS:
+        if state not in VOICE_STATE_COLORS:
             self._timer.stop()
             self.hide()
             return
@@ -68,7 +69,7 @@ class ActivityOverlay(QWidget):
         self.update()
 
     def paintEvent(self, _event):
-        if self._state not in self._COLORS:
+        if self._state not in VOICE_STATE_COLORS:
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -76,7 +77,7 @@ class ActivityOverlay(QWidget):
         painter.setBrush(QColor(15, 17, 27, 242))
         painter.drawRoundedRect(QRectF(0.5, 0.5, 161, 47), 24, 24)
 
-        color = QColor(self._COLORS[self._state])
+        color = QColor(VOICE_STATE_COLORS[self._state])
         center = QPointF(26, 24)
         if self._state == "speaking":
             pen = QPen(color, 2.5)

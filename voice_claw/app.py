@@ -22,7 +22,7 @@ from .assistant_text import AssistantTextTracker
 from .voice import STTService
 from .cues import CuePlayer
 from .kokoro_tts import KokoroTTS
-from .activity_overlay import ActivityOverlay
+from .activity_overlay import ActivityOverlay, VOICE_STATE_COLORS
 from .voice_assets import DOWNLOAD_BYTES, bundled_jessica_path, download_jessica, jessica_installed, jessica_path
 
 
@@ -58,35 +58,52 @@ class AsyncRunner:
 
 
 _DARK_STYLESHEET = """
-QMainWindow, QWidget { background-color: #0a0a14; color: #c0c0d8; }
-QLabel#title {
-    color: #d0d0f0;
-    font-size: 28px;
-    font-weight: 700;
-    letter-spacing: 1px;
+QMainWindow, QWidget {
+    background-color: #101018;
+    color: #e9e6f1;
+    selection-background-color: #5b437e;
+    selection-color: #fffaff;
 }
+QLabel#title {
+    color: #f1edf8;
+    font-size: 25px;
+    font-weight: 700;
+}
+QWidget#header_rule { background-color: #282533; }
 QLabel#status_label {
-    color: #9090b8;
+    color: #aaa2b8;
     font-size: 12px;
 }
 QPushButton {
-    background-color: #1a2a4a;
-    color: #a0b8d8;
-    border: 1px solid #2a3e60;
-    border-radius: 14px;
+    background-color: #292236;
+    color: #f2e9fe;
+    border: 1px solid #443551;
+    border-radius: 11px;
     padding: 8px 16px;
-    font-size: 15px;
-    min-width: 110px;
+    font-size: 13px;
+    font-weight: 600;
 }
-QPushButton:hover {
-    background-color: #243860;
-    color: #c8daf0;
-    border-color: #3a5480;
+QPushButton:hover { background-color: #382b4b; border-color: #695183; }
+QPushButton:pressed { background-color: #211a2d; }
+QPushButton:disabled { color: #81798d; background-color: #1b1924; border-color: #312b3a; }
+QPushButton#connect_button, QPushButton#settings_button {
+    padding: 0;
+    min-width: 36px;
 }
-QPushButton:pressed { background-color: #111e36; }
-QPushButton:disabled { color: #2a3a50; background-color: #0e1626; border-color: #141e30; }
-QPushButton#settings_button { min-width: 0; background-color: transparent; }
-QPushButton#settings_button:hover { background-color: #243860; }
+QPushButton#connect_button {
+    background-color: #c5a5f5;
+    color: #251a35;
+    border-color: #c5a5f5;
+}
+QPushButton#connect_button:hover { background-color: #d5bbfb; border-color: #d5bbfb; }
+QPushButton#connect_button:pressed { background-color: #ae8bdf; border-color: #ae8bdf; }
+QPushButton#connect_button[gatewayConnected="true"] { background-color: #192b28; border-color: #3a7963; }
+QPushButton#connect_button[gatewayConnected="true"]:hover { background-color: #25413a; }
+QPushButton#connect_button[gatewayConnected="true"]:pressed { background-color: #13231e; }
+QPushButton#connect_button:disabled { color: #81798d; background-color: #1b1924; border-color: #312b3a; }
+QPushButton#settings_button { background-color: transparent; border-color: #383141; color: #ccc4da; }
+QPushButton#settings_button:hover { background-color: #262031; border-color: #685479; }
+QPushButton:focus, QPushButton#connect_button:focus, QPushButton#settings_button:focus { border-color: #ead8ff; }
 QPushButton#mic_button {
     background-color: #29213f;
     border: 1px solid #554474;
@@ -96,44 +113,56 @@ QPushButton#mic_button {
 }
 QPushButton#mic_button:hover { background-color: #382950; border-color: #8266ac; }
 QPushButton#mic_button:pressed { background-color: #221932; }
-QPushButton#mic_button:focus { border-color: #bf92ff; }
 QPushButton#mic_button:disabled { background-color: #131320; border-color: #26243a; }
-QPushButton#mic_button[listening="true"] { background-color: #122822; border-color: #346854; }
-QLabel#settings_heading { color: #d0d0f0; font-size: 16px; font-weight: 600; }
-QLabel#settings_hint { color: #a3a6bc; font-size: 13px; }
+QPushButton#mic_button[voiceState="listening"] { background-color: #132b25; border-color: #3a7963; }
+QPushButton#mic_button[voiceState="thinking"] { background-color: #342718; border-color: #896231; }
+QPushButton#mic_button[voiceState="thinking"]:hover { background-color: #44321d; }
+QPushButton#mic_button[voiceState="speaking"] { background-color: #332449; border-color: #7957a3; }
+QPushButton#mic_button[voiceState="speaking"]:hover { background-color: #43305e; }
+QPushButton#mic_button:focus { border-color: #ead8ff; }
+QLabel#settings_heading { color: #f1edf8; font-size: 16px; font-weight: 600; }
+QLabel#settings_hint { color: #b1a7c1; font-size: 13px; }
+QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: #382f47; }
+QSlider::handle:horizontal { width: 14px; margin: -5px 0; border-radius: 7px; background: #c5a5f5; }
+QSlider::handle:horizontal:disabled { background: #71667e; }
+QSlider::handle:horizontal:focus { border: 1px solid #f1e2ff; }
+QProgressBar::chunk { background: #bf92ff; }
+QLineEdit:focus { border: 1px solid #bf92ff; }
 QScrollArea#chat, QScrollArea#chat > QWidget {
-    background-color: #0a0a14;
+    background-color: #101018;
     border: none;
 }
-QWidget#chat_container { background-color: #0a0a14; }
+QWidget#chat_container { background-color: #101018; }
 QLabel#bubble_user {
-    background-color: #1a1a38;
-    color: #a0a0cc;
-    border-radius: 12px;
-    padding: 8px 12px;
+    background-color: #192b28;
+    color: #e3f1ea;
+    border: 1px solid #29443d;
+    border-radius: 15px;
+    padding: 10px 14px;
     font-size: 14px;
 }
 QLabel#bubble_assistant {
-    background-color: #161630;
-    color: #a8a8d8;
-    border-radius: 12px;
-    padding: 8px 12px;
+    background-color: #211c2c;
+    color: #ebe5f4;
+    border: 1px solid #342a42;
+    border-radius: 15px;
+    padding: 10px 14px;
     font-size: 14px;
 }
 QLabel#chat_activity {
     background-color: transparent;
-    color: #a3a6bc;
-    font-style: italic;
     font-size: 13px;
-    padding: 6px 12px;
+    padding: 7px 14px;
 }
+QLabel#chat_activity[voiceState="listening"] { color: #4ae4b2; }
+QLabel#chat_activity[voiceState="thinking"] { color: #ffbe58; }
 QScrollBar:vertical {
-    background: #0a0a14;
+    background: #101018;
     width: 5px;
     margin: 0;
 }
 QScrollBar::handle:vertical {
-    background: #1c1c38;
+    background: #3b3149;
     border-radius: 2px;
     min-height: 20px;
 }
@@ -142,7 +171,7 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 
 
 def run() -> int:
-    from PySide6.QtCore import QObject, QRectF, QTimer, Qt, QUrl, Signal
+    from PySide6.QtCore import QObject, QRectF, QSize, QTimer, Qt, QUrl, Signal
     from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPen, QTextDocument
     from PySide6.QtWidgets import (
         QApplication,
@@ -295,12 +324,16 @@ def run() -> int:
                 self._add_message(role, text)
             self.scroll_to_latest()
 
-        def set_activity(self, text: str | None) -> None:
+        def set_activity(self, state: str | None) -> None:
+            text = {"listening": "Listening…", "thinking": "Thinking…"}.get(state)
             if text:
                 if self._activity_label is None:
                     self._activity_label = self._make_label("chat_activity")
                     self._activity_row = self._make_row(self._activity_label, "assistant")
                     self._vbox.addWidget(self._activity_row)
+                self._activity_label.setProperty("voiceState", state)
+                self._activity_label.style().unpolish(self._activity_label)
+                self._activity_label.style().polish(self._activity_label)
                 self._activity_label.setText(text)
             elif self._activity_row is not None:
                 self._vbox.removeWidget(self._activity_row)
@@ -321,6 +354,50 @@ def run() -> int:
             if self._follow_latest and not self.verticalScrollBar().isSliderDown():
                 self.verticalScrollBar().setValue(maximum)
 
+    class HeaderIconButton(QPushButton):
+        def __init__(self, *, settings: bool = False) -> None:
+            super().__init__()
+            self._settings = settings
+            self.setObjectName("settings_button" if settings else "connect_button")
+            self.setFixedSize(38, 36)
+            if settings:
+                self.setAccessibleName("Settings")
+                self.setToolTip("Settings")
+            else:
+                self.set_connected(False)
+
+        def set_connected(self, connected: bool) -> None:
+            label = "Disconnect" if connected else "Connect"
+            self.setAccessibleName(label)
+            self.setToolTip(label)
+            self.setProperty("gatewayConnected", connected)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.update()
+
+        def paintEvent(self, event) -> None:
+            super().paintEvent(event)
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.translate(self.width() / 2, self.height() / 2)
+            color = QColor("#ccc4da" if self._settings else "#251a35")
+            if self.property("gatewayConnected"):
+                color = QColor(VOICE_STATE_COLORS["listening"])
+            if not self.isEnabled():
+                color = QColor("#81798d")
+            pen = QPen(color, 1.7)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            if self._settings:
+                painter.drawEllipse(QRectF(-5.5, -5.5, 11, 11))
+                painter.drawEllipse(QRectF(-2, -2, 4, 4))
+                for _ in range(8):
+                    painter.drawLine(0, -8, 0, -6)
+                    painter.rotate(45)
+            else:
+                painter.drawArc(QRectF(-6.5, -5.5, 13, 13), 128 * 16, 284 * 16)
+                painter.drawLine(0, -8, 0, 0)
+
     class MicButton(QPushButton):
         def __init__(self) -> None:
             super().__init__()
@@ -337,8 +414,8 @@ def run() -> int:
                 label = "Interrupt and speak"
             self.setAccessibleName(label)
             self.setToolTip(label)
-            if self.property("listening") != listening:
-                self.setProperty("listening", listening)
+            if self.property("voiceState") != state:
+                self.setProperty("voiceState", state)
                 self.style().unpolish(self)
                 self.style().polish(self)
             self.update()
@@ -349,8 +426,9 @@ def run() -> int:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.translate(self.width() / 2, self.height() / 2)
             color = QColor("#e4d6ff" if self.isEnabled() else "#77738c")
-            if self.property("listening"):
-                color = QColor("#4ae4b2")
+            accent = VOICE_STATE_COLORS.get(self.property("voiceState"))
+            if accent:
+                color = QColor(accent)
             if self._stop:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(color)
@@ -442,7 +520,7 @@ def run() -> int:
             root = QWidget()
             root.setObjectName("root")
             layout = QVBoxLayout(root)
-            layout.setContentsMargins(24, 16, 24, 14)
+            layout.setContentsMargins(22, 16, 22, 16)
             layout.setSpacing(6)
 
             top_bar = QHBoxLayout()
@@ -453,16 +531,25 @@ def run() -> int:
             title.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             self._title_label = title
 
-            self.connect_button = QPushButton("Connect")
-            settings_button = QPushButton("Settings")
-            settings_button.setObjectName("settings_button")
+            self.connect_button = HeaderIconButton()
+            settings_button = HeaderIconButton(settings=True)
             settings_button.clicked.connect(self._open_settings)
 
+            icon = QApplication.windowIcon()
+            if not icon.isNull():
+                brand = QLabel()
+                brand.setPixmap(icon.pixmap(QSize(36, 36), self.devicePixelRatioF()))
+                top_bar.addWidget(brand)
             top_bar.addWidget(title)
             top_bar.addStretch()
             top_bar.addWidget(settings_button)
             top_bar.addWidget(self.connect_button, alignment=Qt.AlignmentFlag.AlignRight)
             layout.addLayout(top_bar)
+            layout.addSpacing(5)
+            header_rule = QWidget()
+            header_rule.setObjectName("header_rule")
+            header_rule.setFixedHeight(1)
+            layout.addWidget(header_rule)
 
             voice_row = QHBoxLayout()
             self.voice_retry_button = QPushButton("Retry voice setup")
@@ -505,7 +592,7 @@ def run() -> int:
         def _set_turn_state(self, state: str) -> None:
             self._turn_state = state
             self.activity_overlay.set_state(state)
-            self.chat.set_activity({"listening": "Listening…", "thinking": "Thinking…"}.get(state))
+            self.chat.set_activity(state)
             self.mic_button.set_turn_state(state)
 
         def _on_mic_clicked(self) -> None:
@@ -802,7 +889,7 @@ def run() -> int:
                 self._reset_to_disconnected()
                 self.show_error(f"Gateway connection failed: {exc}")
                 return
-            self.connect_button.setText("Disconnect")
+            self.connect_button.set_connected(True)
             self.connect_button.setEnabled(True)
             self._set_turn_state("warming")
             self.set_status("Starting speech recognition…")
@@ -1133,7 +1220,7 @@ def run() -> int:
             self.stt.shutdown()
             self._close_client()
             self._set_turn_state("disconnected")
-            self.connect_button.setText("Connect")
+            self.connect_button.set_connected(False)
             self.connect_button.setEnabled(True)
             self.set_status("Disconnected")
 
@@ -1150,7 +1237,7 @@ def run() -> int:
             if future is not self._abort_future:
                 return
             self._abort_future = None
-            disconnecting = self.connect_button.text() == "Disconnect" and not self.connect_button.isEnabled()
+            disconnecting = self._turn_state == "disconnected"
             try:
                 future.result()
             except Exception as exc:
